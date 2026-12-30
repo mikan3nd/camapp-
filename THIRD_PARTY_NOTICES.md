@@ -4,11 +4,12 @@
 
 | Component | Version | Copyright / Attribution | License |
 |---|---:|---|---|
-| AndroidX CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`) | 1.4.1 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
+| AndroidX CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`, `camera-video`) | 1.4.1 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
 | AndroidX Activity Compose (`activity-compose`) | 1.10.0 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
 | AndroidX Compose UI / Foundation / Material 3 | Compose BOM 2024.12.01 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
 | AndroidX Lifecycle Runtime KTX | 2.8.7 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
 | AndroidX Lifecycle Runtime Compose | 2.8.7 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
+| AndroidX ExifInterface (`exifinterface`) | 1.4.2 | Copyright (c) The Android Open Source Project | Apache License 2.0 |
 | Kotlin standard library / Kotlin Gradle plugins | 2.0.21 | Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors | Apache License 2.0 |
 | Gradle Wrapper (repository build tooling; not packaged in the APK) | 8.10.2 | Copyright (c) Gradle Inc. and Gradle contributors | Apache License 2.0 |
 
@@ -17,6 +18,7 @@
 - AndroidX: <https://developer.android.com/jetpack/androidx>
 - CameraX: <https://developer.android.com/media/camera/camerax>
 - Jetpack Compose: <https://developer.android.com/jetpack/compose>
+- AndroidX ExifInterface: <https://developer.android.com/jetpack/androidx/releases/exifinterface>
 - Kotlin: <https://kotlinlang.org/license.html>
 - Apache License 2.0: <https://www.apache.org/licenses/LICENSE-2.0>
 

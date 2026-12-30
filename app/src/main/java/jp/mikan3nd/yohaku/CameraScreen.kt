@@ -25,6 +25,13 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -44,7 +51,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -98,22 +104,28 @@ private val ScreenPanel = Color(0xFF1A1B18)
 private val ScreenPaper = Color(0xFFF3F0E8)
 private val ScreenMuted = Color(0xFFAAA69D)
 private val ScreenBrass = Color(0xFFDDBB80)
+private const val FLASH_MODE_TORCH = 3
 
 @Composable
 fun YohakuCameraApp(provider: ProcessCameraProvider?) {
     var showingLicenses by remember { mutableStateOf(false) }
+    var showingEditor by remember { mutableStateOf(false) }
+    var editorPhoto by remember { mutableStateOf<Uri?>(null) }
     if (showingLicenses) {
         OpenSourceLicensesScreen(onBack = { showingLicenses = false })
+    } else if (showingEditor) {
+        PhotoEditorScreen(initialPhoto = editorPhoto, onBack = { showingEditor = false })
     } else {
         CameraHome(
             provider = provider,
-            onOpenLicenses = { showingLicenses = true }
+            onOpenLicenses = { showingLicenses = true },
+            onOpenEditor = { photo -> editorPhoto = photo; showingEditor = true }
         )
     }
 }
 
 @Composable
-private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> Unit) {
+private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> Unit, onOpenEditor: (Uri?) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -122,17 +134,26 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var videoRecording by remember { mutableStateOf<Recording?>(null) }
     var facing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var videoMode by remember { mutableStateOf(false) }
+    var logMode by remember { mutableStateOf(false) }
+    var recordingActive by remember { mutableStateOf(false) }
+    var audioGrantedForRecording by remember { mutableStateOf(false) }
+    var startRecordingRequested by remember { mutableStateOf(false) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var gridVisible by remember { mutableStateOf(true) }
     var timerSeconds by remember { mutableIntStateOf(0) }
     var exposureRange by remember { mutableStateOf(-2f..2f) }
     var hasExposureCompensation by remember { mutableStateOf(false) }
+    var exposureStepEv by remember { mutableFloatStateOf(1f) }
     var exposureValue by remember { mutableFloatStateOf(0f) }
     var zoomValue by remember { mutableFloatStateOf(1f) }
     var tiltDegrees by remember { mutableFloatStateOf(0f) }
     var focusMarker by remember { mutableStateOf<Offset?>(null) }
     var latestPhoto by remember { mutableStateOf<Uri?>(null) }
+    var latestVideo by remember { mutableStateOf<Uri?>(null) }
     var captureRequested by remember { mutableStateOf(false) }
     var captureBusy by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
@@ -149,6 +170,11 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
             Toast.makeText(context, "画像保存の権限が許可されませんでした", Toast.LENGTH_LONG).show()
         }
     }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        audioGrantedForRecording = granted
+        if (!granted) Toast.makeText(context, "マイク権限がないため音声なしで録画します", Toast.LENGTH_LONG).show()
+        startRecordingRequested = true
+    }
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -161,33 +187,43 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
         }
     }
 
-    DisposableEffect(provider, previewView, lifecycleOwner, facing, flashMode, hasCameraPermission) {
+    DisposableEffect(provider, previewView, lifecycleOwner, facing, flashMode, hasCameraPermission, videoMode) {
         if (provider == null || !hasCameraPermission) {
             camera = null
             imageCapture = null
+            videoCapture = null
             onDispose { }
         } else {
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
             val stillCapture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setFlashMode(flashMode)
+                .setFlashMode(if (flashMode == FLASH_MODE_TORCH) ImageCapture.FLASH_MODE_OFF else flashMode)
                 .build()
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.SD))
+                .build()
+            val videoRecorder = VideoCapture.withOutput(recorder)
             try {
                 provider.unbindAll()
-                camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.Builder().requireLensFacing(facing).build(),
-                    preview,
-                    stillCapture
-                )
-                imageCapture = stillCapture
+                camera = if (videoMode) {
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.Builder().requireLensFacing(facing).build(), preview, videoRecorder)
+                } else {
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.Builder().requireLensFacing(facing).build(), preview, stillCapture)
+                }
+                imageCapture = if (videoMode) null else stillCapture
+                videoCapture = if (videoMode) videoRecorder else null
                 cameraError = null
-                val compensation = camera?.cameraInfo?.exposureState?.exposureCompensationRange
-                if (compensation != null && compensation.upper > compensation.lower) {
-                    exposureRange = compensation.lower.toFloat()..compensation.upper.toFloat()
+                camera?.cameraControl?.enableTorch(flashMode == FLASH_MODE_TORCH)
+                val exposureState = camera?.cameraInfo?.exposureState
+                val compensation = exposureState?.exposureCompensationRange
+                val stepEv = exposureState?.exposureCompensationStep?.toFloat() ?: 1f
+                if (compensation != null && compensation.upper > compensation.lower && stepEv > 0f && stepEv.isFinite()) {
+                    exposureStepEv = stepEv
+                    exposureRange = (compensation.lower * stepEv)..(compensation.upper * stepEv)
                     exposureValue = 0f
                     hasExposureCompensation = true
                 } else {
+                    exposureStepEv = 1f
                     exposureRange = -2f..2f
                     exposureValue = 0f
                     hasExposureCompensation = false
@@ -196,12 +232,17 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
             } catch (_: Exception) {
                 camera = null
                 imageCapture = null
-                cameraError = "このカメラ構成は利用できません。別のレンズをお試しください。"
+                videoCapture = null
+                cameraError = if (videoMode) "このカメラでは動画録画を開始できません。写真モードに戻してください。" else "このカメラ構成は利用できません。別のレンズをお試しください。"
             }
             onDispose {
-                runCatching { provider.unbind(preview, stillCapture) }
+                videoRecording?.close()
+                videoRecording = null
+                recordingActive = false
+                runCatching { provider.unbindAll() }
                 camera = null
                 imageCapture = null
+                videoCapture = null
             }
         }
     }
@@ -286,6 +327,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                         runCatching { context.contentResolver.update(uri, visible, null, null) }
                     }
                     latestPhoto = uri
+                    latestVideo = null
                     captureBusy = false
                     if (uri != null) Toast.makeText(context, "写真を保存しました", Toast.LENGTH_SHORT).show()
                 }
@@ -297,6 +339,66 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
         } catch (error: Exception) {
             captureBusy = false
             Toast.makeText(context, "撮影を開始できませんでした", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(startRecordingRequested, videoCapture, audioGrantedForRecording) {
+        if (!startRecordingRequested) return@LaunchedEffect
+        startRecordingRequested = false
+        val capture = videoCapture
+        if (capture == null) {
+            Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "Yohaku_$timestamp.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/YohakuCamera")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val options = MediaStoreOutputOptions.Builder(context.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(values)
+            .build()
+        try {
+            var pending = capture.output.prepareRecording(context, options)
+            val canRecordAudio = audioGrantedForRecording &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (canRecordAudio) pending = pending.withAudioEnabled()
+            videoRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> recordingActive = true
+                    is VideoRecordEvent.Finalize -> {
+                        recordingActive = false
+                        videoRecording = null
+                        val uri = event.outputResults.outputUri
+                        if (!event.hasError() && uri != Uri.EMPTY) {
+                            latestVideo = uri
+                            latestPhoto = null
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                runCatching { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) }
+                            }
+                            Toast.makeText(context, "動画を保存しました", Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (uri != Uri.EMPTY) runCatching { context.contentResolver.delete(uri, null, null) }
+                            Toast.makeText(context, "動画を保存できませんでした: ${event.cause?.message ?: event.error}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            recordingActive = false
+            videoRecording = null
+            Toast.makeText(context, "録画を開始できませんでした: ${error.message ?: "カメラエラー"}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(recordingActive, logMode) {
+        if (recordingActive && logMode) {
+            delay(2_000)
+            videoRecording?.stop()
         }
     }
 
@@ -314,20 +416,23 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
         ) {
             Column {
                 Text("余白", color = ScreenPaper, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
-                Text("NO APP FILTERS  ·  MVP 1.0", color = ScreenMuted, fontSize = 9.sp, letterSpacing = 1.5.sp)
+                Text("NATURAL CAMERA  ·  PHASE 2/3", color = ScreenMuted, fontSize = 9.sp, letterSpacing = 1.5.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolChip(label = when (flashMode) {
                     ImageCapture.FLASH_MODE_AUTO -> "FLASH A"
                     ImageCapture.FLASH_MODE_ON -> "FLASH ON"
-                    else -> "FLASH OFF"
+                    ImageCapture.FLASH_MODE_OFF -> "FLASH OFF"
+                    else -> "TORCH"
                 }, onClick = {
                     flashMode = when (flashMode) {
                         ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
                         ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                        ImageCapture.FLASH_MODE_OFF -> FLASH_MODE_TORCH
                         else -> ImageCapture.FLASH_MODE_AUTO
                     }
                 })
+                ToolChip("現像", onClick = { onOpenEditor(latestPhoto) })
                 ToolChip("設定 / OSS", onClick = onOpenLicenses)
             }
         }
@@ -395,6 +500,15 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                     Text("●", color = Color(0xFFB8D7A2), fontSize = 9.sp)
                     Text("  NO APP FILTER", color = Color.White, fontSize = 10.sp, letterSpacing = 1.2.sp)
                 }
+                ToolChip(
+                    label = when { recordingActive -> "● REC"; !videoMode -> "PHOTO"; logMode -> "2S LOG"; else -> "VIDEO" },
+                    onClick = {
+                        if (!recordingActive) {
+                            when { !videoMode -> { videoMode = true; logMode = false }; !logMode -> logMode = true; else -> { videoMode = false; logMode = false } }
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                )
                 if (countdown > 0) {
                     Text("$countdown", color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Light)
                 }
@@ -425,7 +539,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                     value = exposureValue.coerceIn(exposureRange.start, exposureRange.endInclusive),
                     onValueChange = { value ->
                         exposureValue = value
-                        camera?.cameraControl?.setExposureCompensationIndex(value.roundToInt())
+                        camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt())
                     },
                     valueRange = exposureRange,
                     enabled = camera != null && hasExposureCompensation,
@@ -463,16 +577,31 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                         update = { it.setImageURI(latestPhoto) },
                         modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable { openPhoto(context, latestPhoto) }
                     )
+                } else if (latestVideo != null) {
+                    ToolChip("VIDEO", onClick = { openVideo(context, latestVideo) })
                 } else {
                     ToolChip("GALLERY", onClick = { openGallery(context) })
                 }
             }
             ToolChip(if (timerSeconds == 0) "TIMER OFF" else "TIMER ${timerSeconds}s", onClick = {
+                if (videoMode) return@ToolChip
                 timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
             })
             Surface(
-                modifier = Modifier.size(76.dp).clickable(enabled = camera != null && !captureBusy) {
-                    if (camera == null || captureBusy) return@clickable
+                modifier = Modifier.size(76.dp).clickable(enabled = camera != null && (videoMode || !captureBusy)) {
+                    if (camera == null) return@clickable
+                    if (videoMode) {
+                        if (recordingActive) videoRecording?.stop()
+                        else if (videoCapture == null) Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
+                        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            audioGrantedForRecording = true
+                            startRecordingRequested = true
+                        } else {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                        return@clickable
+                    }
+                    if (captureBusy) return@clickable
                     captureBusy = true
                     if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
@@ -483,26 +612,26 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                     }
                 },
                 shape = CircleShape,
-                color = ScreenBrass,
+                color = if (videoMode && recordingActive) Color(0xFFE85454) else ScreenBrass,
                 border = androidx.compose.foundation.BorderStroke(4.dp, Color.White.copy(alpha = 0.82f))
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (captureBusy) CircularProgressIndicator(Modifier.size(27.dp), color = ScreenInk, strokeWidth = 2.dp)
-                    else Box(Modifier.size(14.dp).clip(CircleShape).background(ScreenInk))
+                    else Box(Modifier.size(if (videoMode) 22.dp else 14.dp).clip(CircleShape).background(if (videoMode) Color(0xFFD93030) else ScreenInk))
                 }
             }
             ToolChip(if (gridVisible) "GRID ON" else "GRID OFF", onClick = { gridVisible = !gridVisible })
             ToolChip(if (facing == CameraSelector.LENS_FACING_BACK) "FRONT" else "REAR", onClick = {
-                facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                if (!recordingActive) facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
             })
         }
     }
 }
 
 @Composable
-private fun ToolChip(label: String, onClick: () -> Unit) {
+private fun ToolChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick),
+        modifier = modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick),
         color = ScreenPanel,
         shape = RoundedCornerShape(20.dp)
     ) {
@@ -526,6 +655,16 @@ private fun openGallery(context: Context) {
         .onFailure { Toast.makeText(context, "ギャラリーアプリが見つかりません", Toast.LENGTH_SHORT).show() }
 }
 
+private fun openVideo(context: Context, uri: Uri?) {
+    if (uri == null) return
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "video/mp4")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(Intent.createChooser(intent, "動画を開く")) }
+        .onFailure { Toast.makeText(context, "動画プレーヤーが見つかりません", Toast.LENGTH_SHORT).show() }
+}
+
 private data class LicenseEntry(val name: String, val version: String, val attribution: String, val url: String)
 
 @Composable
@@ -537,11 +676,12 @@ private fun OpenSourceLicensesScreen(onBack: () -> Unit) {
     var showNotice by remember { mutableStateOf(false) }
     val entries = remember {
         listOf(
-            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view)", "1.4.1", "Copyright (c) The Android Open Source Project", "https://developer.android.com/media/camera/camerax"),
+            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view / camera-video)", "1.4.1", "Copyright (c) The Android Open Source Project", "https://developer.android.com/media/camera/camerax"),
             LicenseEntry("AndroidX Activity Compose", "1.10.0", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/activity"),
             LicenseEntry("AndroidX Compose UI / Foundation / Material 3", "Compose BOM 2024.12.01", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/compose"),
             LicenseEntry("AndroidX Lifecycle Runtime KTX", "2.8.7", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
             LicenseEntry("AndroidX Lifecycle Runtime Compose", "2.8.7", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
+            LicenseEntry("AndroidX ExifInterface", "1.4.2", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/exifinterface"),
             LicenseEntry("Kotlin standard library / Kotlin Gradle plugins", "2.0.21", "Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors", "https://kotlinlang.org/license.html")
         )
     }
