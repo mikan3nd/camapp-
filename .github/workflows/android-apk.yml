@@ -90,7 +90,8 @@ jobs:
 
       - name: Verify APK signature
         if: env.SIGNED_RELEASE == 'true'
-        run: "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs release-assets/yohaku-camera-${GITHUB_REF_NAME}-signed.apk
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs release-assets/yohaku-camera-${GITHUB_REF_NAME}-signed.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
