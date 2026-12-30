@@ -8,6 +8,7 @@ import java.util.UUID
 
 /** Available watermark treatments for a photo recipe. */
 enum class WatermarkStyle { NONE, CLASSIC, TECH, MINIMAL, RANGEFINDER }
+enum class WatermarkPosition { BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT }
 
 /** Built-in looks; RANGEFINDER is an original homage and does not use third-party marks. */
 enum class PhotoLookPreset(val title: String, val shortLabel: String) {
@@ -20,21 +21,21 @@ enum class PhotoLookPreset(val title: String, val shortLabel: String) {
         name = title,
         lookPreset = this,
         grainAmount = when (this) {
-            FILM_35MM -> 0.24f
-            CCD_Y2K -> 0.13f
-            RANGEFINDER -> 0.06f
+            FILM_35MM -> 0.52f
+            CCD_Y2K -> 0.34f
+            RANGEFINDER -> 0.22f
             NATURAL -> 0f
         },
         vignetteAmount = when (this) {
-            FILM_35MM -> 0.20f
-            CCD_Y2K -> 0.10f
-            RANGEFINDER -> 0.16f
+            FILM_35MM -> 0.46f
+            CCD_Y2K -> 0.28f
+            RANGEFINDER -> 0.34f
             NATURAL -> 0f
         },
         halationAmount = when (this) {
-            FILM_35MM -> 0.24f
-            CCD_Y2K -> 0.12f
-            RANGEFINDER -> 0.22f
+            FILM_35MM -> 0.58f
+            CCD_Y2K -> 0.34f
+            RANGEFINDER -> 0.42f
             NATURAL -> 0f
         },
         watermark = if (this == RANGEFINDER) WatermarkStyle.RANGEFINDER else WatermarkStyle.NONE,
@@ -55,6 +56,21 @@ data class PhotoRecipe(
     val blurRadius: Float = 18f,
     val lookPreset: PhotoLookPreset = PhotoLookPreset.NATURAL,
     val dateStampEnabled: Boolean = false,
+    val watermarkText: String = "YOHAKU",
+    val photographerName: String = "",
+    val showCameraModel: Boolean = true,
+    val showLensFocalLength: Boolean = true,
+    val showAperture: Boolean = true,
+    val showShutterSpeed: Boolean = true,
+    val showIso: Boolean = true,
+    val showEv: Boolean = false,
+    val showDateTime: Boolean = true,
+    val showLutName: Boolean = false,
+    val showLocation: Boolean = false,
+    val watermarkPosition: WatermarkPosition = WatermarkPosition.BOTTOM_LEFT,
+    val watermarkScale: Float = 1f,
+    val watermarkColor: Int = -1,
+    val frameEnabled: Boolean = false,
 ) {
     init {
         require(id.isNotBlank()) { "Recipe id must not be blank" }
@@ -76,6 +92,12 @@ data class PhotoRecipe(
         require(blurRadius.isFinite() && blurRadius in BLUR_MIN..BLUR_MAX) {
             "Blur radius must be finite and between $BLUR_MIN and $BLUR_MAX"
         }
+        require(watermarkScale.isFinite() && watermarkScale in WATERMARK_SCALE_MIN..WATERMARK_SCALE_MAX) {
+            "Watermark scale must be finite and between $WATERMARK_SCALE_MIN and $WATERMARK_SCALE_MAX"
+        }
+        require(watermarkText.length <= MAX_WATERMARK_TEXT_LENGTH && photographerName.length <= MAX_AUTHOR_LENGTH) {
+            "Watermark text is too long"
+        }
     }
 
     /** Encodes this recipe as a versioned, portable JSON object. */
@@ -94,9 +116,24 @@ data class PhotoRecipe(
         .put("blurRadius", blurRadius.toDouble())
         .put("lookPreset", lookPreset.name)
         .put("dateStampEnabled", dateStampEnabled)
+        .put("watermarkText", watermarkText)
+        .put("photographerName", photographerName)
+        .put("showCameraModel", showCameraModel)
+        .put("showLensFocalLength", showLensFocalLength)
+        .put("showAperture", showAperture)
+        .put("showShutterSpeed", showShutterSpeed)
+        .put("showIso", showIso)
+        .put("showEv", showEv)
+        .put("showDateTime", showDateTime)
+        .put("showLutName", showLutName)
+        .put("showLocation", showLocation)
+        .put("watermarkPosition", watermarkPosition.name)
+        .put("watermarkScale", watermarkScale.toDouble())
+        .put("watermarkColor", watermarkColor)
+        .put("frameEnabled", frameEnabled)
 
     companion object {
-        /** Decodes one versioned recipe JSON object, clamping finite numeric inputs to supported ranges. */
+        /** Decodes v1/v2 and v3 recipe JSON, clamping finite numeric inputs to supported ranges. */
         fun decodeRecipe(json: String): PhotoRecipe {
             try {
                 val obj = JSONObject(json)
@@ -114,10 +151,10 @@ data class PhotoRecipe(
                 val lookPreset = if (version >= 2) {
                     PhotoLookPreset.valueOf(requiredString(obj, "lookPreset"))
                 } else PhotoLookPreset.NATURAL
-                val dateStampEnabled = if (version >= 2) {
-                    obj.get("dateStampEnabled") as? Boolean
-                        ?: throw IllegalArgumentException("dateStampEnabled must be a boolean")
-                } else false
+                val dateStampEnabled = if (version >= 2) requiredBoolean(obj, "dateStampEnabled") else false
+                fun bool(key: String, default: Boolean) = if (obj.has(key)) requiredBoolean(obj, key) else default
+                fun text(key: String, default: String, limit: Int) =
+                    (if (obj.has(key)) requiredString(obj, key) else default).take(limit)
 
                 return PhotoRecipe(
                     id = id,
@@ -131,6 +168,22 @@ data class PhotoRecipe(
                     blurRadius = requiredFloat(obj, "blurRadius", BLUR_MIN, BLUR_MAX),
                     lookPreset = lookPreset,
                     dateStampEnabled = dateStampEnabled,
+                    watermarkText = text("watermarkText", "YOHAKU", MAX_WATERMARK_TEXT_LENGTH),
+                    photographerName = text("photographerName", "", MAX_AUTHOR_LENGTH),
+                    showCameraModel = bool("showCameraModel", true),
+                    showLensFocalLength = bool("showLensFocalLength", true),
+                    showAperture = bool("showAperture", true),
+                    showShutterSpeed = bool("showShutterSpeed", true),
+                    showIso = bool("showIso", true),
+                    showEv = bool("showEv", false),
+                    showDateTime = bool("showDateTime", true),
+                    showLutName = bool("showLutName", false),
+                    showLocation = bool("showLocation", false),
+                    watermarkPosition = if (obj.has("watermarkPosition")) WatermarkPosition.valueOf(requiredString(obj, "watermarkPosition")) else WatermarkPosition.BOTTOM_LEFT,
+                    watermarkScale = if (obj.has("watermarkScale")) requiredFloat(obj, "watermarkScale", WATERMARK_SCALE_MIN, WATERMARK_SCALE_MAX) else 1f,
+                    watermarkColor = if (obj.has("watermarkColor")) (obj.get("watermarkColor") as? Number)?.toInt()
+                        ?: throw IllegalArgumentException("watermarkColor must be a number") else -1,
+                    frameEnabled = bool("frameEnabled", false),
                 )
             } catch (e: Exception) {
                 if (e is IllegalArgumentException && e.message?.startsWith("Invalid recipe JSON:") == true) {
@@ -142,6 +195,9 @@ data class PhotoRecipe(
 
         private fun requiredString(obj: JSONObject, key: String): String =
             obj.get(key) as? String ?: throw IllegalArgumentException("$key must be a string")
+
+        private fun requiredBoolean(obj: JSONObject, key: String): Boolean =
+            obj.get(key) as? Boolean ?: throw IllegalArgumentException("$key must be a boolean")
 
         private fun requiredFloat(obj: JSONObject, key: String, min: Float, max: Float): Float {
             val value = obj.get(key) as? Number
@@ -189,10 +245,7 @@ class RecipeStore(context: Context) {
     @Synchronized
     fun exportJson(): String = encodeCollection(readStored())
 
-    /**
-     * Validates a complete portable collection before changing preferences, then merges it by id.
-     * Imported ids replace matching saved recipes; new ids are appended.
-     */
+    /** Validates a complete portable collection before changing preferences, then merges it by id. */
     @Synchronized
     fun importJson(json: String): List<PhotoRecipe> {
         val imported = decodeCollection(json)
@@ -264,11 +317,15 @@ class RecipeStore(context: Context) {
     }
 }
 
-        private const val RECIPE_VERSION = 2
+private const val RECIPE_VERSION = 3
 private const val MAX_NAME_LENGTH = 80
+private const val MAX_WATERMARK_TEXT_LENGTH = 64
+private const val MAX_AUTHOR_LENGTH = 80
 private const val EXPOSURE_MIN = -4f
 private const val EXPOSURE_MAX = 4f
 private const val AMOUNT_MIN = 0f
 private const val AMOUNT_MAX = 1f
 private const val BLUR_MIN = 0f
 private const val BLUR_MAX = 100f
+private const val WATERMARK_SCALE_MIN = 0.5f
+private const val WATERMARK_SCALE_MAX = 2f

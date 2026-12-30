@@ -114,16 +114,17 @@ object ExifMetadata {
      * Copies the explicit capture-tag allowlist from [sourceUri] to [target]. The target
      * must already be a clean JPEG created by processing. If [includeGps] is false,
      * known GPS fields on that target are removed as an additional safeguard.
-     * Any read/write failure is treated as a safe no-op.
+     * Any read/write failure returns false; true indicates that the allowlisted metadata
+     * was successfully written (or that no transferable fields were present).
      */
     fun copySafeMetadata(
         sourceUri: Uri,
         resolver: ContentResolver,
         target: File,
         includeGps: Boolean,
-    ) {
-        val source = readExif(sourceUri, resolver) ?: return
-        try {
+    ): Boolean {
+        val source = readExif(sourceUri, resolver) ?: return false
+        return try {
             val destination = ExifInterface(target.absolutePath)
             var hasChanges = false
 
@@ -151,8 +152,9 @@ object ExifMetadata {
             }
 
             if (hasChanges) destination.saveAttributes()
+            true
         } catch (_: Exception) {
-            // A malformed source or destination should not interrupt the export flow.
+            false
         }
     }
 

@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CaptureRequest
+import android.graphics.ImageFormat
+import android.util.Range
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -20,11 +23,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -51,6 +56,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -112,7 +118,7 @@ private val ScreenMuted = Color(0xFFAAA69D)
 private val ScreenBrass = Color(0xFFDDBB80)
 private const val FLASH_MODE_TORCH = 3
 
-private enum class CameraPage { CAMERA, SETTINGS, INFO, LICENSES, EDITOR }
+private enum class CameraPage { CAMERA, SETTINGS, INFO, LICENSES, EDITOR, VLOG }
 
 @Composable
 fun YohakuCameraApp(provider: ProcessCameraProvider?) {
@@ -137,6 +143,7 @@ fun YohakuCameraApp(provider: ProcessCameraProvider?) {
             selectedLook = selectedLook,
             onLookSelected = { selectedLook = it },
             onOpenSettings = { page = CameraPage.SETTINGS },
+            onOpenVlog = { if (page == CameraPage.CAMERA) page = CameraPage.VLOG },
             onOpenEditor = { photo, look -> editorPhoto = photo; editorLook = look; page = CameraPage.EDITOR }
         )
         CameraPage.SETTINGS -> CameraSettingsScreen(
@@ -146,6 +153,7 @@ fun YohakuCameraApp(provider: ProcessCameraProvider?) {
             onTimerSecondsChange = { timerSeconds = it },
             gridVisible = gridVisible,
             onGridVisibleChange = { gridVisible = it },
+            onOpenVlog = { page = CameraPage.VLOG },
             onBack = { page = CameraPage.CAMERA },
             onOpenInfo = { page = CameraPage.INFO },
             onOpenLicenses = { returnPage = CameraPage.SETTINGS; page = CameraPage.LICENSES }
@@ -160,6 +168,7 @@ fun YohakuCameraApp(provider: ProcessCameraProvider?) {
             initialLook = editorLook,
             onBack = { page = CameraPage.CAMERA }
         )
+        CameraPage.VLOG -> VlogEditorScreen(onBack = { page = CameraPage.CAMERA })
     }
 }
 
@@ -175,6 +184,7 @@ private fun CameraHome(
     selectedLook: PhotoLookPreset,
     onLookSelected: (PhotoLookPreset) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenVlog: () -> Unit,
     onOpenEditor: (Uri?, PhotoLookPreset) -> Unit
 ) {
     val context = LocalContext.current
@@ -186,13 +196,29 @@ private fun CameraHome(
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
+    var secondaryCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var secondaryVideoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var videoRecording by remember { mutableStateOf<Recording?>(null) }
+    var secondaryVideoRecording by remember { mutableStateOf<Recording?>(null) }
     var facing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var videoMode by remember { mutableStateOf(false) }
+    var dualCameraMode by remember { mutableStateOf(false) }
+    var manualMode by remember { mutableStateOf(false) }
+    var isoValue by remember { mutableIntStateOf(200) }
+    var exposureTimeNs by remember { mutableStateOf(10_000_000L) }
+    var manualFocusEnabled by remember { mutableStateOf(false) }
+    var focusDistance by remember { mutableFloatStateOf(0f) }
+    var rawJpegEnabled by remember { mutableStateOf(false) }
+    var rawJpegSupported by remember { mutableStateOf(false) }
+    var selectedPhysicalLensId by remember { mutableStateOf<String?>(null) }
+    var selectedFps by remember { mutableIntStateOf(30) }
+    var stabilizationEnabled by remember { mutableStateOf(false) }
+    var hardwareCapabilities by remember { mutableStateOf(CameraHardwareCapabilities()) }
     var logMode by remember { mutableStateOf(false) }
     var recordingActive by remember { mutableStateOf(false) }
+    var dualFilesRemaining by remember { mutableIntStateOf(0) }
     var audioGrantedForRecording by remember { mutableStateOf(false) }
     var startRecordingRequested by remember { mutableStateOf(false) }
     var levelVisible by remember { mutableStateOf(true) }
@@ -205,6 +231,7 @@ private fun CameraHome(
     var focusMarker by remember { mutableStateOf<Offset?>(null) }
     var latestPhoto by remember { mutableStateOf<Uri?>(null) }
     var latestVideo by remember { mutableStateOf<Uri?>(null) }
+    var latestSecondaryVideo by remember { mutableStateOf<Uri?>(null) }
     var captureRequested by remember { mutableStateOf(false) }
     var captureBusy by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
@@ -231,6 +258,9 @@ private fun CameraHome(
         if (!hasCameraPermission) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    val secondaryPreviewView = remember(context) {
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER; implementationMode = PreviewView.ImplementationMode.PERFORMANCE }
+    }
     val previewView = remember(context) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -238,76 +268,136 @@ private fun CameraHome(
         }
     }
 
-    DisposableEffect(provider, previewView, lifecycleOwner, facing, flashMode, hasCameraPermission, videoMode) {
+    DisposableEffect(
+        provider, previewView, secondaryPreviewView, lifecycleOwner, facing, hasCameraPermission,
+        videoMode, dualCameraMode, selectedPhysicalLensId, rawJpegEnabled, selectedFps, stabilizationEnabled,
+    ) {
         if (provider == null || !hasCameraPermission) {
             camera = null
+            secondaryCamera = null
             imageCapture = null
             videoCapture = null
+            secondaryVideoCapture = null
             onDispose { }
         } else {
-            val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-            val stillCapture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setFlashMode(if (flashMode == FLASH_MODE_TORCH) ImageCapture.FLASH_MODE_OFF else flashMode)
-                .build()
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.SD))
-                .build()
-            val videoRecorder = VideoCapture.withOutput(recorder)
-            val liveEffect = createCameraLookEffect(
-                preset = { liveLookReference.get() },
-                targets = CameraEffect.PREVIEW or (if (videoMode) CameraEffect.VIDEO_CAPTURE else 0),
-                onError = { cameraError = "ライブ効果を適用できませんでした: ${it.message ?: "CameraX error"}" },
-            )
-            var liveEffectClosed = false
+            var liveEffect: CameraLookEffectHandle? = null
             try {
                 provider.unbindAll()
-                val group = UseCaseGroup.Builder()
-                    .addUseCase(preview)
-                    .addUseCase(if (videoMode) videoRecorder else stillCapture)
-                    .addEffect(liveEffect.cameraEffect)
-                    .build()
-                camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.Builder().requireLensFacing(facing).build(),
-                    group,
-                )
-                imageCapture = if (videoMode) null else stillCapture
-                videoCapture = if (videoMode) videoRecorder else null
-                cameraError = null
-                camera?.cameraControl?.enableTorch(flashMode == FLASH_MODE_TORCH)
-                val exposureState = camera?.cameraInfo?.exposureState
-                val compensation = exposureState?.exposureCompensationRange
-                val stepEv = exposureState?.exposureCompensationStep?.toFloat() ?: 1f
-                if (compensation != null && compensation.upper > compensation.lower && stepEv > 0f && stepEv.isFinite()) {
-                    exposureStepEv = stepEv
-                    exposureRange = (compensation.lower * stepEv)..(compensation.upper * stepEv)
-                    exposureValue = 0f
-                    hasExposureCompensation = true
-                } else {
-                    exposureStepEv = 1f
-                    exposureRange = -2f..2f
-                    exposureValue = 0f
-                    hasExposureCompensation = false
-                }
-                zoomValue = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
-            } catch (_: Exception) {
-                runCatching { liveEffect.close() }
-                liveEffectClosed = true
-                camera = null
+                secondaryCamera = null
                 imageCapture = null
                 videoCapture = null
-                cameraError = if (videoMode) "このカメラでは動画録画を開始できません。写真モードに戻してください。" else "このカメラ構成は利用できません。別のレンズをお試しください。"
+                secondaryVideoCapture = null
+                if (dualCameraMode) {
+                    val oppositeFacing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                    val combo = provider.availableConcurrentCameraInfos.firstOrNull { list ->
+                        list.any { it.lensFacing == facing } && list.any { it.lensFacing == oppositeFacing }
+                    } ?: throw IllegalStateException("この端末は前後カメラ同時利用に対応していません")
+                    val primaryInfo = combo.first { it.lensFacing == facing }
+                    val secondaryInfo = combo.first { it.lensFacing != facing }
+                    val primaryPreview = Preview.Builder().also { builder ->
+                        selectedPhysicalLensId?.let { Camera2Interop.Extender(builder).setPhysicalCameraId(it) }
+                    }.build().also { it.surfaceProvider = previewView.surfaceProvider }
+                    val secondaryPreview = Preview.Builder().build().also { it.surfaceProvider = secondaryPreviewView.surfaceProvider }
+                    val primaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, selectedPhysicalLensId)
+                    // Different concurrent sensors may expose different FPS modes; let CameraX/AE choose safely here.
+                    val secondaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, null, fpsRange = null)
+                    val primaryConfig = ConcurrentCamera.SingleCameraConfig(
+                        primaryInfo.getCameraSelector(),
+                        UseCaseGroup.Builder().addUseCase(primaryPreview).addUseCase(primaryRecorder).build(),
+                        lifecycleOwner,
+                    )
+                    val secondaryConfig = ConcurrentCamera.SingleCameraConfig(
+                        secondaryInfo.getCameraSelector(),
+                        UseCaseGroup.Builder().addUseCase(secondaryPreview).addUseCase(secondaryRecorder).build(),
+                        lifecycleOwner,
+                    )
+                    val concurrent = provider.bindToLifecycle(listOf(primaryConfig, secondaryConfig))
+                    camera = concurrent.cameras.getOrNull(0)
+                    secondaryCamera = concurrent.cameras.getOrNull(1)
+                    videoCapture = primaryRecorder
+                    secondaryVideoCapture = secondaryRecorder
+                    hardwareCapabilities = readCameraHardwareCapabilities(context, provider, primaryInfo)
+                    rawJpegSupported = false
+                    rawJpegEnabled = false
+                    cameraError = "Dual録画は前後別々のMP4（SD画質設定）です。露出・MF・ズームは主カメラ側のみ、実fpsは端末制約に従います。"
+                } else {
+                    val selector = cameraSelectorForFacing(facing)
+                    val previewBuilder = Preview.Builder()
+                    selectedPhysicalLensId?.let { id -> Camera2Interop.Extender(previewBuilder).setPhysicalCameraId(id) }
+                    val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
+                    val selectedInfo = provider.getCameraInfo(selector)
+                    rawJpegSupported = selectedPhysicalLensId == null && runCatching {
+                        ImageCapture.getImageCaptureCapabilities(selectedInfo).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+                    }.getOrDefault(false)
+                    val useRawJpeg = rawJpegEnabled && rawJpegSupported
+                    val stillBuilder = ImageCapture.Builder()
+                        .setCaptureMode(if (useRawJpeg) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setFlashMode(if (flashMode == FLASH_MODE_TORCH) ImageCapture.FLASH_MODE_OFF else flashMode)
+                    selectedPhysicalLensId?.let { id -> Camera2Interop.Extender(stillBuilder).setPhysicalCameraId(id) }
+                    if (useRawJpeg) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+                    val stillCapture = stillBuilder.build()
+                    val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
+                    val videoRecorder = createVideoCapture(
+                        selectedFps, stabilizationEnabled, selectedPhysicalLensId, recorder,
+                        fpsRange = supportedFpsRange(context, provider, facing, selectedFps, selectedPhysicalLensId),
+                    )
+                    liveEffect = createCameraLookEffect(
+                        preset = { liveLookReference.get() },
+                        targets = CameraEffect.PREVIEW or (if (videoMode) CameraEffect.VIDEO_CAPTURE else 0),
+                        onError = { cameraError = "ライブ効果を適用できませんでした: ${it.message ?: "CameraX error"}" },
+                    )
+                    val group = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(if (videoMode) videoRecorder else stillCapture)
+                        .addEffect(liveEffect!!.cameraEffect)
+                        .build()
+                    camera = provider.bindToLifecycle(lifecycleOwner, selector, group)
+                    imageCapture = if (videoMode) null else stillCapture
+                    videoCapture = if (videoMode) videoRecorder else null
+                    hardwareCapabilities = readCameraHardwareCapabilities(context, provider, camera!!.cameraInfo, selectedPhysicalLensId)
+                    if (rawJpegEnabled && !rawJpegSupported) {
+                        rawJpegEnabled = false
+                        cameraError = "このレンズはRAW+DNGに非対応のためJPEGへ戻しました。"
+                    } else cameraError = null
+                    camera?.cameraControl?.enableTorch(flashMode == FLASH_MODE_TORCH)
+                    val exposureState = camera?.cameraInfo?.exposureState
+                    val compensation = exposureState?.exposureCompensationRange
+                    val stepEv = exposureState?.exposureCompensationStep?.toFloat() ?: 1f
+                    if (compensation != null && compensation.upper > compensation.lower && stepEv > 0f && stepEv.isFinite()) {
+                        exposureStepEv = stepEv
+                        exposureRange = (compensation.lower * stepEv)..(compensation.upper * stepEv)
+                        exposureValue = 0f
+                        hasExposureCompensation = true
+                    } else {
+                        exposureStepEv = 1f
+                        exposureRange = -2f..2f
+                        exposureValue = 0f
+                        hasExposureCompensation = false
+                    }
+                    zoomValue = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
+                }
+            } catch (error: Exception) {
+                runCatching { liveEffect?.close() }
+                camera = null
+                secondaryCamera = null
+                imageCapture = null
+                videoCapture = null
+                secondaryVideoCapture = null
+                cameraError = error.message?.let { "カメラを構成できませんでした: $it" } ?: "このカメラ構成は利用できません。写真モードへ戻してください。"
             }
             onDispose {
                 videoRecording?.close()
+                secondaryVideoRecording?.close()
                 videoRecording = null
+                secondaryVideoRecording = null
                 recordingActive = false
                 runCatching { provider.unbindAll() }
-                if (!liveEffectClosed) runCatching { liveEffect.close() }
+                runCatching { liveEffect?.close() }
                 camera = null
+                secondaryCamera = null
                 imageCapture = null
                 videoCapture = null
+                secondaryVideoCapture = null
             }
         }
     }
@@ -348,6 +438,25 @@ private fun CameraHome(
         }
     }
 
+    LaunchedEffect(camera, manualMode, isoValue, exposureTimeNs, manualFocusEnabled, focusDistance, dualCameraMode) {
+        val current = camera ?: return@LaunchedEffect
+        val isoRange = hardwareCapabilities.isoRange
+        val timeRange = hardwareCapabilities.exposureTimeRangeNs
+        applyManualCameraControls(
+            current,
+            manualMode && !dualCameraMode && hardwareCapabilities.manualExposure && isoRange != null && timeRange != null,
+            isoRange?.let { isoValue.coerceIn(it.lower, it.upper) } ?: isoValue,
+            timeRange?.let { exposureTimeNs.coerceIn(it.lower, it.upper) } ?: exposureTimeNs,
+            focusDistance.coerceIn(0f, hardwareCapabilities.minimumFocusDistance),
+            manualFocusEnabled && !dualCameraMode && hardwareCapabilities.manualFocus,
+        )
+    }
+
+    LaunchedEffect(camera, flashMode, imageCapture) {
+        camera?.cameraControl?.enableTorch(!dualCameraMode && flashMode == FLASH_MODE_TORCH)
+        imageCapture?.setFlashMode(if (flashMode == FLASH_MODE_TORCH) ImageCapture.FLASH_MODE_OFF else flashMode)
+    }
+
     LaunchedEffect(camera) {
         val current = camera ?: return@LaunchedEffect
         current.cameraInfo.zoomState.observe(lifecycleOwner) { state ->
@@ -357,19 +466,26 @@ private fun CameraHome(
 
     LaunchedEffect(captureRequested, imageCapture) {
         if (!captureRequested) return@LaunchedEffect
-        captureRequested = false
         val capture = imageCapture
         if (capture == null) {
+            captureRequested = false
             captureBusy = false
             Toast.makeText(context, "カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
             return@LaunchedEffect
         }
-        for (remaining in timerSeconds downTo 1) {
-            countdown = remaining
-            delay(1_000)
+        try {
+            for (remaining in timerSeconds downTo 1) {
+                countdown = remaining
+                delay(1_000)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            countdown = 0
+            throw cancelled
         }
         countdown = 0
+        captureRequested = false
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "Yohaku_$timestamp.jpg")
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -383,7 +499,57 @@ private fun CameraHome(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             values
         ).build()
+        var pendingRawUri: Uri? = null
+        var pendingJpegUri: Uri? = null
         try {
+            if (rawJpegEnabled && rawJpegSupported) {
+                val rawValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "Yohaku_${timestamp}_RAW.dng")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/YohakuCamera")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val rawUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, rawValues)
+                pendingRawUri = rawUri
+                val jpegValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "Yohaku_$timestamp.jpg")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/YohakuCamera")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val jpegUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, jpegValues)
+                pendingJpegUri = jpegUri
+                if (rawUri == null || jpegUri == null) throw IllegalStateException("MediaStoreの保存先を作成できません")
+                val rawOptions = ImageCapture.OutputFileOptions.Builder(context.contentResolver, rawUri, ContentValues()).build()
+                val jpegOptions = ImageCapture.OutputFileOptions.Builder(context.contentResolver, jpegUri, ContentValues()).build()
+                val completedFormats = mutableSetOf<Int>()
+                capture.takePicture(rawOptions, jpegOptions, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                        completedFormats += output.imageFormat
+                        if (completedFormats.contains(ImageFormat.RAW_SENSOR) && completedFormats.contains(ImageFormat.JPEG)) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                                runCatching { context.contentResolver.update(rawUri, ready, null, null) }
+                                runCatching { context.contentResolver.update(jpegUri, ready, null, null) }
+                            }
+                            latestPhoto = jpegUri
+                            latestVideo = null
+                            captureBusy = false
+                            Toast.makeText(context, "RAW(DNG)とJPEGを保存しました", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    override fun onError(exception: ImageCaptureException) {
+                        listOf(rawUri, jpegUri).forEach { runCatching { context.contentResolver.delete(it, null, null) } }
+                        captureBusy = false
+                        Toast.makeText(context, "RAW+JPEG撮影に失敗しました: ${exception.message ?: "CameraX error"}", Toast.LENGTH_LONG).show()
+                    }
+                })
+                return@LaunchedEffect
+            }
             capture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     val uri = output.savedUri
@@ -402,6 +568,7 @@ private fun CameraHome(
                 }
             })
         } catch (error: Exception) {
+            listOfNotNull(pendingRawUri, pendingJpegUri).forEach { runCatching { context.contentResolver.delete(it, null, null) } }
             captureBusy = false
             Toast.makeText(context, "撮影を開始できませんでした", Toast.LENGTH_LONG).show()
         }
@@ -411,6 +578,39 @@ private fun CameraHome(
         if (!startRecordingRequested) return@LaunchedEffect
         startRecordingRequested = false
         val capture = videoCapture
+        if (dualCameraMode) {
+            val secondCapture = secondaryVideoCapture
+            if (capture == null || secondCapture == null) {
+                Toast.makeText(context, "Dual録画を準備できません。前後カメラ同時対応を確認してください。", Toast.LENGTH_LONG).show()
+                return@LaunchedEffect
+            }
+            val hasAudio = audioGrantedForRecording && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            dualFilesRemaining = 2
+            recordingActive = true
+            try {
+                videoRecording = beginVideoRecording(context, capture, hasAudio, "_primary", onStarted = {}) { uri, error ->
+                    if (uri != null) latestVideo = uri
+                    if (error != null) Toast.makeText(context, "主カメラ録画に失敗しました: $error", Toast.LENGTH_LONG).show()
+                    videoRecording = null
+                    dualFilesRemaining = (dualFilesRemaining - 1).coerceAtLeast(0)
+                    if (dualFilesRemaining == 0) recordingActive = false
+                }
+                secondaryVideoRecording = beginVideoRecording(context, secondCapture, false, "_secondary", onStarted = {}) { uri, error ->
+                    if (uri != null) latestSecondaryVideo = uri
+                    if (error != null) Toast.makeText(context, "副カメラ録画に失敗しました: $error", Toast.LENGTH_LONG).show()
+                    secondaryVideoRecording = null
+                    dualFilesRemaining = (dualFilesRemaining - 1).coerceAtLeast(0)
+                    if (dualFilesRemaining == 0) recordingActive = false
+                }
+            } catch (error: Exception) {
+                videoRecording?.stop()
+                secondaryVideoRecording?.stop()
+                dualFilesRemaining = 0
+                recordingActive = false
+                Toast.makeText(context, "Dual録画を開始できませんでした: ${error.message ?: "CameraX error"}", Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
         if (capture == null) {
             Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_LONG).show()
             return@LaunchedEffect
@@ -464,11 +664,12 @@ private fun CameraHome(
         if (recordingActive && logMode) {
             delay(2_000)
             videoRecording?.stop()
+            secondaryVideoRecording?.stop()
         }
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(ScreenInk)
+        modifier = Modifier.fillMaxSize().background(ScreenInk).verticalScroll(rememberScrollState())
             .padding(WindowInsets.statusBars.asPaddingValues())
             .padding(WindowInsets.navigationBars.asPaddingValues())
             .padding(horizontal = 10.dp),
@@ -476,7 +677,7 @@ private fun CameraHome(
     ) {
         Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             CameraToolbarButton("ϟ", "光", flashLabel(flashMode), Modifier.weight(1f)) {
-                onFlashModeChange(nextFlashMode(flashMode))
+                if (!recordingActive) onFlashModeChange(nextFlashMode(flashMode))
             }
             CameraToolbarButton("◷", "タイマー", if (timerSeconds == 0) "OFF" else "${timerSeconds}秒", Modifier.weight(1f)) {
                 onTimerSecondsChange(nextTimer(timerSeconds))
@@ -487,15 +688,22 @@ private fun CameraHome(
             CameraToolbarButton("⌖", "水平器", if (levelVisible) "ON" else "OFF", Modifier.weight(1f)) {
                 levelVisible = !levelVisible
             }
-            CameraToolbarButton("⚙", "設定", "", Modifier.weight(1f), onOpenSettings)
+            CameraToolbarButton("⚙", "設定", "", Modifier.weight(1f)) { if (!recordingActive) onOpenSettings() }
         }
 
         Box(
-            modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(ScreenPanel),
+            modifier = Modifier.height(260.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(ScreenPanel),
             contentAlignment = Alignment.Center
         ) {
             if (hasCameraPermission && provider != null && camera != null) {
                 AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                if (dualCameraMode && secondaryCamera != null) {
+                    AndroidView(
+                        factory = { secondaryPreviewView },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(9.dp).size(width = 104.dp, height = 142.dp)
+                            .clip(RoundedCornerShape(13.dp)).background(ScreenInk),
+                    )
+                }
                 Canvas(
                     Modifier.fillMaxSize()
                         .pointerInput(camera, previewView) {
@@ -562,13 +770,66 @@ private fun CameraHome(
             }
         }
 
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("露出", color = ScreenMuted, fontSize = 10.sp)
+                ModeChip("Auto", !manualMode) { manualMode = false }
+                ModeChip("Manual", manualMode, enabled = hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode) { manualMode = true }
+                Text(if (dualCameraMode) "Dual中は手動露出OFF" else if (hardwareCapabilities.manualExposure) "ISO / SS" else "Camera2手動露出非対応", color = ScreenMuted, fontSize = 9.sp)
+            }
+            val isoRange = hardwareCapabilities.isoRange
+            val shutterRange = hardwareCapabilities.exposureTimeRangeNs
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("ISO", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.width(36.dp))
+                Slider(
+                    value = isoValue.toFloat().coerceIn((isoRange?.lower ?: 50).toFloat(), (isoRange?.upper ?: 3200).toFloat()),
+                    onValueChange = { isoValue = it.roundToInt() },
+                    valueRange = (isoRange?.lower ?: 50).toFloat()..(isoRange?.upper ?: 3200).toFloat(),
+                    enabled = camera != null && manualMode && hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode,
+                    modifier = Modifier.weight(1f).height(30.dp),
+                )
+                Text("$isoValue", color = ScreenPaper, fontSize = 10.sp, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+            }
+            val shutterFraction = remember(exposureTimeNs, shutterRange) {
+                val range = shutterRange ?: Range(100_000L, 1_000_000_000L)
+                ((kotlin.math.ln(exposureTimeNs.coerceIn(range.lower, range.upper).toDouble()) - kotlin.math.ln(range.lower.toDouble())) /
+                    (kotlin.math.ln(range.upper.toDouble()) - kotlin.math.ln(range.lower.toDouble())).coerceAtLeast(0.0001)).toFloat().coerceIn(0f, 1f)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("SS", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.width(36.dp))
+                Slider(
+                    value = shutterFraction,
+                    onValueChange = { fraction ->
+                        val range = shutterRange ?: Range(100_000L, 1_000_000_000L)
+                        exposureTimeNs = kotlin.math.exp(kotlin.math.ln(range.lower.toDouble()) + fraction * (kotlin.math.ln(range.upper.toDouble()) - kotlin.math.ln(range.lower.toDouble()))).toLong()
+                    },
+                    valueRange = 0f..1f, enabled = camera != null && manualMode && hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode,
+                    modifier = Modifier.weight(1f).height(30.dp),
+                )
+                Text(formatExposureTime(exposureTimeNs), color = ScreenPaper, fontSize = 10.sp, modifier = Modifier.width(54.dp), textAlign = TextAlign.End)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ModeChip(
+                    if (manualFocusEnabled) "MF" else "AF", manualFocusEnabled,
+                    enabled = manualMode && hardwareCapabilities.manualFocus && !recordingActive && !dualCameraMode,
+                ) { manualFocusEnabled = !manualFocusEnabled }
+                Slider(
+                    value = focusDistance.coerceIn(0f, hardwareCapabilities.minimumFocusDistance.coerceAtLeast(0.01f)),
+                    onValueChange = { focusDistance = it }, valueRange = 0f..hardwareCapabilities.minimumFocusDistance.coerceAtLeast(0.01f),
+                    enabled = camera != null && manualMode && manualFocusEnabled && hardwareCapabilities.manualFocus && !recordingActive && !dualCameraMode,
+                    modifier = Modifier.weight(1f).height(30.dp),
+                )
+                Text(if (!hardwareCapabilities.manualFocus) "MF非対応" else "${"%.1f".format(Locale.US, focusDistance)}D", color = ScreenMuted, fontSize = 9.sp)
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("EV", color = ScreenMuted, fontSize = 11.sp, modifier = Modifier.size(width = 36.dp, height = 24.dp))
                 Slider(
                     value = exposureValue.coerceIn(exposureRange.start, exposureRange.endInclusive),
-                    onValueChange = { value -> exposureValue = value; camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt()) },
-                    valueRange = exposureRange, enabled = camera != null && hasExposureCompensation,
+                    onValueChange = { value -> exposureValue = value; if (!manualMode) camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt()) },
+                    valueRange = exposureRange, enabled = camera != null && hasExposureCompensation && !manualMode && !recordingActive && !dualCameraMode,
                     modifier = Modifier.weight(1f).height(32.dp)
                 )
                 Text("${if (exposureValue >= 0) "+" else ""}${"%.1f".format(Locale.US, exposureValue)}", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 24.dp), textAlign = TextAlign.End)
@@ -593,15 +854,56 @@ private fun CameraHome(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("撮影モード", color = ScreenMuted, fontSize = 10.sp)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ModeChip("写真", !videoMode) { if (!recordingActive) { videoMode = false; logMode = false } }
-                ModeChip("動画", videoMode && !logMode) { if (!recordingActive) { videoMode = true; logMode = false } }
-                ModeChip("2秒ログ", videoMode && logMode) { if (!recordingActive) { videoMode = true; logMode = true } }
+                ModeChip("写真", !videoMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = false; logMode = false } }
+                ModeChip("動画", videoMode && !logMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = true; logMode = false } }
+                ModeChip("2秒ログ", videoMode && logMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = true; logMode = true } }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("RAW", color = ScreenMuted, fontSize = 10.sp)
+                ModeChip(
+                    if (rawJpegEnabled) "DNG+JPEG" else "JPEG", rawJpegEnabled,
+                    enabled = !recordingActive && !dualCameraMode && rawJpegSupported,
+                ) { rawJpegEnabled = !rawJpegEnabled }
+                if (!rawJpegSupported) Text("このカメラではRAW非対応", color = ScreenMuted, fontSize = 9.sp)
+                Text("fps目安", color = ScreenMuted, fontSize = 10.sp)
+                listOf(24, 30, 60).forEach { fps ->
+                    ModeChip(
+                        "$fps", selectedFps == fps,
+                        enabled = !recordingActive && !dualCameraMode && hardwareCapabilities.videoFps.contains(fps),
+                    ) { selectedFps = fps }
+                }
+                ModeChip(
+                    "手ブレ", stabilizationEnabled,
+                    enabled = !recordingActive && !dualCameraMode && hardwareCapabilities.videoStabilization,
+                ) { stabilizationEnabled = !stabilizationEnabled }
+                ModeChip(
+                    if (hardwareCapabilities.concurrentFrontBack) "Dual" else "Dual非対応",
+                    dualCameraMode,
+                    enabled = !recordingActive && hardwareCapabilities.concurrentFrontBack,
+                ) {
+                    if (!dualCameraMode) {
+                        videoMode = true
+                        selectedPhysicalLensId = null
+                    }
+                    dualCameraMode = !dualCameraMode
+                }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("レンズ", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 8.dp))
+                ModeChip("自動", selectedPhysicalLensId == null, onClick = { if (!recordingActive && !dualCameraMode) selectedPhysicalLensId = null })
+                hardwareCapabilities.physicalLenses.forEach { lens ->
+                    ModeChip(lens.label, selectedPhysicalLensId == lens.id, onClick = {
+                        if (!recordingActive && !dualCameraMode) selectedPhysicalLensId = lens.id
+                    })
+                }
+                if (hardwareCapabilities.physicalLenses.isEmpty()) Text("物理レンズ選択非対応", color = ScreenMuted, fontSize = 9.sp, modifier = Modifier.padding(vertical = 8.dp))
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text("ルック", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 9.dp))
                 listOf(PhotoLookPreset.NATURAL, PhotoLookPreset.FILM_35MM, PhotoLookPreset.CCD_Y2K, PhotoLookPreset.RANGEFINDER).forEach { look ->
                     ModeChip(look.label(), selectedLook == look) { onLookSelected(look) }
                 }
+                ModeChip("VLOG編集", false) { if (!recordingActive) onOpenVlog() }
             }
         }
 
@@ -630,7 +932,10 @@ private fun CameraHome(
                 modifier = Modifier.size(70.dp).clickable(enabled = camera != null && (videoMode || !captureBusy)) {
                     if (camera == null) return@clickable
                     if (videoMode) {
-                        if (recordingActive) videoRecording?.stop()
+                        if (recordingActive) {
+                            videoRecording?.stop()
+                            secondaryVideoRecording?.stop()
+                        }
                         else if (videoCapture == null) Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
                         else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             audioGrantedForRecording = true; startRecordingRequested = true
@@ -654,8 +959,70 @@ private fun CameraHome(
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text("カメラ", color = ScreenPaper, fontSize = 10.sp)
                 ToolChip("⇄", onClick = {
-                    if (!recordingActive) facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                    if (!recordingActive) {
+                        facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                        selectedPhysicalLensId = null
+                    }
                 })
+            }
+        }
+    }
+}
+
+private fun createVideoCapture(
+    fps: Int,
+    stabilization: Boolean,
+    physicalCameraId: String?,
+    recorder: Recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build(),
+    fpsRange: Range<Int>? = Range(fps, fps),
+): VideoCapture<Recorder> {
+    val builder = VideoCapture.Builder(recorder)
+    fpsRange?.let { range -> runCatching { Camera2Interop.Extender(builder).setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range) } }
+    runCatching { Camera2Interop.Extender(builder).setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, if (stabilization) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF) }
+    physicalCameraId?.let { id -> Camera2Interop.Extender(builder).setPhysicalCameraId(id) }
+    return builder.build()
+}
+
+private fun formatExposureTime(nanoseconds: Long): String {
+    val seconds = nanoseconds / 1_000_000_000.0
+    return if (seconds >= 1.0) "%.1fs".format(Locale.US, seconds) else "1/${(1.0 / seconds).roundToInt().coerceAtLeast(1)}s"
+}
+
+private fun beginVideoRecording(
+    context: Context,
+    capture: VideoCapture<Recorder>,
+    enableAudio: Boolean,
+    suffix: String,
+    onStarted: () -> Unit,
+    onFinished: (Uri?, String?) -> Unit,
+): Recording {
+    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, "Yohaku_${timestamp}${suffix}.mp4")
+        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/YohakuCamera")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+    }
+    val options = MediaStoreOutputOptions.Builder(context.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        .setContentValues(values).build()
+    var pending = capture.output.prepareRecording(context, options)
+    if (enableAudio) pending = pending.withAudioEnabled()
+    return pending.start(ContextCompat.getMainExecutor(context)) { event ->
+        when (event) {
+            is VideoRecordEvent.Start -> onStarted()
+            is VideoRecordEvent.Finalize -> {
+                val uri = event.outputResults.outputUri
+                if (!event.hasError() && uri != Uri.EMPTY) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching {
+                        context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                    }
+                    onFinished(uri, null)
+                } else {
+                    if (uri != Uri.EMPTY) runCatching { context.contentResolver.delete(uri, null, null) }
+                    onFinished(null, event.cause?.message ?: "録画確定エラー ${event.error}")
+                }
             }
         }
     }
@@ -698,12 +1065,19 @@ private fun CameraToolbarButton(icon: String, title: String, value: String, modi
 }
 
 @Composable
-private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModeChip(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
-        color = if (selected) ScreenBrass else ScreenPanel, shape = RoundedCornerShape(18.dp)
+        modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick),
+        color = if (selected && enabled) ScreenBrass else ScreenPanel, shape = RoundedCornerShape(18.dp)
     ) {
-        Text(label, Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = if (selected) ScreenInk else ScreenPaper, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+        Text(
+            label,
+            Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            color = if (!enabled) ScreenMuted else if (selected) ScreenInk else ScreenPaper,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 
@@ -752,6 +1126,7 @@ private fun CameraSettingsScreen(
     onTimerSecondsChange: (Int) -> Unit,
     gridVisible: Boolean,
     onGridVisibleChange: (Boolean) -> Unit,
+    onOpenVlog: () -> Unit,
     onBack: () -> Unit,
     onOpenInfo: () -> Unit,
     onOpenLicenses: () -> Unit
@@ -782,6 +1157,9 @@ private fun CameraSettingsScreen(
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
                 SettingsEntry("構図グリッド", "プレビューに三分割線を表示", trailing = if (gridVisible) "オン" else "オフ", onClick = { onGridVisibleChange(!gridVisible) })
+            }
+            SettingsCard {
+                SettingsEntry("VLOG編集", "動画クリップの並べ替え・編集", trailing = "開く", onClick = onOpenVlog)
             }
             SettingsSectionTitle("アプリ")
             SettingsCard {
@@ -883,12 +1261,13 @@ private fun OpenSourceLicensesScreen(onBack: () -> Unit) {
     var showNotice by remember { mutableStateOf(false) }
     val entries = remember {
         listOf(
-            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view / camera-video / camera-effects)", "1.4.1", "Copyright (c) The Android Open Source Project", "https://developer.android.com/reference/androidx/camera/effects/OverlayEffect"),
+            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view / camera-video / camera-effects)", "1.5.2", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/camera"),
             LicenseEntry("AndroidX Activity Compose", "1.10.0", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/activity"),
             LicenseEntry("AndroidX Compose UI / Foundation / Material 3", "Compose BOM 2024.12.01", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/compose"),
             LicenseEntry("AndroidX Lifecycle Runtime KTX", "2.8.7", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
             LicenseEntry("AndroidX Lifecycle Runtime Compose", "2.8.7", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
             LicenseEntry("AndroidX ExifInterface", "1.4.2", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/exifinterface"),
+            LicenseEntry("AndroidX Media3 runtime (common / container / database / datasource / decoder / effect / exoplayer / extractor / inspector / muxer / transformer)", "1.9.0", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/media3"),
             LicenseEntry("Kotlin standard library / Kotlin Gradle plugins", "2.0.21", "Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors", "https://kotlinlang.org/license.html")
         )
     }

@@ -1,8 +1,15 @@
 Yohaku Camera / 余白カメラ
 Copyright 2026 mikan3nd
 
-This product includes software developed by the Android Open Source Project (https://source.android.com/), Kotlin contributors (https://kotlinlang.org/), and JetBrains s.r.o. Components and versions are listed in THIRD_PARTY_NOTICES.md. The included components are licensed under the Apache License, Version 2.0. The full license text is provided in LICENSE and in the application at Settings > Open-source licenses.
+This product includes software developed by the Android Open Source Project (https://source.android.com/), Kotlin contributors (https://kotlinlang.org/), and JetBrains s.r.o. Components and versions are listed in THIRD_PARTY_NOTICES.md. Each listed third-party component is licensed under the Apache License, Version 2.0. The full license text is provided in LICENSE and in the application at Settings > Open-source licenses.
 
-本アプリはAndroid Open Source ProjectのAndroidX CameraX（camera-video / camera-effectsを含む）、AndroidX Compose、AndroidX Activity、AndroidX Lifecycle、AndroidX ExifInterface、およびKotlinを利用します。各著作権表示、バージョン、公式情報はTHIRD_PARTY_NOTICES.mdを参照してください。各ライブラリはApache License 2.0に基づきます。ライセンス全文はLICENSEおよびアプリ内の「設定 › オープンソースライセンス」で確認できます。
+VLOG/setlog編集に用いる第三者ソフトウェア:
+- 正式名称: AndroidX CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`, `camera-video`, `camera-effects`); バージョン: 1.5.2; 著作権: Copyright (c) The Android Open Source Project; 公式リンク: https://developer.android.com/jetpack/androidx/releases/camera; ライセンス: Apache License 2.0.
+- 正式名称: AndroidX Media3 Common (`media3-common`); バージョン: 1.9.0; 著作権: Copyright (c) The Android Open Source Project; 公式リンク: https://developer.android.com/jetpack/androidx/releases/media3; ライセンス: Apache License 2.0.
+- 正式名称: AndroidX Media3 Effect (`media3-effect`); バージョン: 1.9.0; 著作権: Copyright (c) The Android Open Source Project; 公式リンク: https://developer.android.com/reference/androidx/media3/effect/package-summary; ライセンス: Apache License 2.0.
+- 正式名称: AndroidX Media3 Transformer (`media3-transformer`); バージョン: 1.9.0; 著作権: Copyright (c) The Android Open Source Project; 公式リンク: https://developer.android.com/media/media3/transformer; ライセンス: Apache License 2.0.
+- 正式名称: AndroidX Media3 runtime transitive artifacts (`media3-container`, `media3-database`, `media3-datasource`, `media3-decoder`, `media3-exoplayer`, `media3-extractor`, `media3-inspector`, `media3-muxer`); バージョン: 1.9.0; 著作権: Copyright (c) The Android Open Source Project; 公式リンク: https://developer.android.com/jetpack/androidx/releases/media3; ライセンス: Apache License 2.0.
+
+本アプリはAndroidX Compose、Activity、Lifecycle、ExifInterfaceおよびKotlinも利用します。正式名称、バージョン、著作権者、公式リンク、ライセンスはリポジトリのTHIRD_PARTY_NOTICES.mdを参照してください。アプリ内画面が表示する帰属情報は本リソースとApacheライセンス全文であり、ルートNOTICEやMarkdownを直接表示しません。CameraX 1.5.2とMedia3 1.9.0はminSdk 23をサポートし、本アプリのminSdk 23を維持しています。
 
 This application does not include code from Open Camera, Adobe DNG SDK, or GPL/LGPL-licensed components. It does not implement a feature to mute or bypass the device's camera shutter sound.

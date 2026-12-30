@@ -12,8 +12,8 @@ android {
         applicationId = "jp.mikan3nd.yohaku"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0-preview.1"
+        versionCode = 4
+        versionName = "1.2.0-preview.1"
     }
 
     buildFeatures {
@@ -54,12 +54,15 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.camera:camera-core:1.4.1")
-    implementation("androidx.camera:camera-camera2:1.4.1")
-    implementation("androidx.camera:camera-lifecycle:1.4.1")
-    implementation("androidx.camera:camera-view:1.4.1")
-    implementation("androidx.camera:camera-video:1.4.1")
-    implementation("androidx.camera:camera-effects:1.4.1")
+    implementation("androidx.camera:camera-core:1.5.2")
+    implementation("androidx.camera:camera-camera2:1.5.2")
+    implementation("androidx.camera:camera-lifecycle:1.5.2")
+    implementation("androidx.camera:camera-view:1.5.2")
+    implementation("androidx.camera:camera-video:1.5.2")
+    implementation("androidx.camera:camera-effects:1.5.2")
+    implementation("androidx.media3:media3-common:1.9.0")
+    implementation("androidx.media3:media3-effect:1.9.0")
+    implementation("androidx.media3:media3-transformer:1.9.0")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

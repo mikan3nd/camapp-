@@ -43,8 +43,7 @@ object PhotoProcessor {
                 val finalBitmap = if (graded.width.toLong() * graded.height > MAX_PIXELS) {
                     copyToBudget(graded)
                 } else {
-                    graded.copy(Bitmap.Config.ARGB_8888, true)
-                        ?: copyToBudget(graded)
+                    graded
                 }
                 if (!prior.isRecycled) prior.recycle()
                 if (graded !== finalBitmap && !graded.isRecycled) graded.recycle()
@@ -58,7 +57,8 @@ object PhotoProcessor {
         }
         if (recipe.dateStampEnabled) drawDateStamp(output, capturedAt)
         applyBlurRects(output, blurRects)
-        drawWatermark(output, recipe.watermark, metadataLines)
+        if (recipe.frameEnabled) drawFrame(output, recipe.watermarkColor)
+        drawWatermark(output, recipe, metadataLines)
         return output
     }
 
@@ -113,22 +113,25 @@ object PhotoProcessor {
         val value = when (look) {
             PhotoLookPreset.NATURAL -> input
             PhotoLookPreset.FILM_35MM -> {
-                val rolled = if (input > 0.72) 0.72 + (input - 0.72) / (1.0 + (input - 0.72) * 0.85) else input
-                val lifted = rolled + 0.035 * (1.0 - rolled).coerceAtLeast(0.0)
-                lifted + when (channel) { 0 -> 0.012; 2 -> -0.012; else -> 0.0 }
+                val contrast = (input - 0.38) * 1.18 + 0.38
+                val rolled = if (contrast > 0.58) 0.58 + (contrast - 0.58) * 0.52 else contrast
+                val shadowLift = 0.065 * (1.0 - input.coerceIn(0.0, 1.0)).pow(3.0)
+                rolled + shadowLift + when (channel) { 0 -> 0.035; 2 -> -0.032; else -> 0.006 }
             }
             PhotoLookPreset.CCD_Y2K -> {
-                val clipped = input + 0.045 * input * input
-                clipped - 0.014 * (1.0 - input).coerceAtLeast(0.0) + when (channel) {
-                    0 -> -0.014
-                    2 -> 0.022
+                val contrast = (input - 0.42) * 1.17 + 0.42
+                val clipped = contrast + 0.13 * contrast * contrast
+                clipped - 0.028 * (1.0 - input).coerceAtLeast(0.0) + when (channel) {
+                    0 -> -0.028
+                    2 -> 0.068
                     else -> 0.0
                 }
             }
             PhotoLookPreset.RANGEFINDER -> {
-                val contrast = (input - 0.5) * 1.10 + 0.5
-                val rolled = if (contrast > 0.78) 0.78 + (contrast - 0.78) / (1.0 + (contrast - 0.78) * 1.2) else contrast
-                rolled + when (channel) { 0 -> 0.010; 2 -> -0.010; else -> 0.0 }
+                val contrast = (input - 0.46) * 1.34 + 0.46
+                val rolled = if (contrast > 0.68) 0.68 + (contrast - 0.68) * 0.58 else contrast
+                val toe = if (input < 0.24) 0.028 * (1.0 - input / 0.24) else 0.0
+                rolled + toe + when (channel) { 0 -> 0.028; 2 -> -0.026; else -> 0.0 }
             }
         }
         return (value * 255.0).toInt().coerceIn(0, 255)
@@ -216,7 +219,6 @@ object PhotoProcessor {
         val count = width * height
         val source = IntArray(count)
         val horizontal = IntArray(count)
-        val result = IntArray(count)
         bitmap.getPixels(source, 0, width, rect.left, rect.top, width, height)
         val radius = min(FALLBACK_BLUR_RADIUS, max(1, min(width, height) / 8))
 
@@ -240,77 +242,110 @@ object PhotoProcessor {
                     a += c ushr 24; r += (c ushr 16) and 0xff; g += (c ushr 8) and 0xff; b += c and 0xff
                     samples++
                 }
-                val originalAlpha = source[y * width + x] and -0x1000000
-                result[y * width + x] = originalAlpha or ((r / samples) shl 16) or ((g / samples) shl 8) or (b / samples)
+                val index = y * width + x
+                val originalAlpha = source[index] and -0x1000000
+                source[index] = originalAlpha or ((r / samples) shl 16) or ((g / samples) shl 8) or (b / samples)
             }
         }
-        bitmap.setPixels(result, 0, width, rect.left, rect.top, width, height)
+        bitmap.setPixels(source, 0, width, rect.left, rect.top, width, height)
     }
 
-    private fun drawWatermark(bitmap: Bitmap, style: WatermarkStyle, metadata: List<String>) {
-        if (style == WatermarkStyle.NONE) return
+    private fun drawFrame(bitmap: Bitmap, color: Int) {
+        val shortSide = min(bitmap.width, bitmap.height).toFloat()
+        val inset = (shortSide * 0.025f).coerceAtLeast(8f)
+        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = (shortSide * 0.003f).coerceIn(1.5f, 5f)
+        }
+        val canvas = Canvas(bitmap)
+        canvas.drawRect(inset, inset, bitmap.width - inset, bitmap.height - inset, framePaint)
+        framePaint.strokeWidth = (framePaint.strokeWidth * 0.38f).coerceAtLeast(1f)
+        canvas.drawRect(inset * 1.45f, inset * 1.45f, bitmap.width - inset * 1.45f, bitmap.height - inset * 1.45f, framePaint)
+    }
+
+    private fun drawWatermark(bitmap: Bitmap, recipe: PhotoRecipe, metadata: List<String>) {
+        val style = recipe.watermark
+        if (style == WatermarkStyle.NONE && recipe.photographerName.isBlank()) return
         val width = bitmap.width.toFloat()
         val height = bitmap.height.toFloat()
         val margin = (min(width, height) * 0.045f).coerceAtLeast(8f)
-        val textSize = (min(width, height) * 0.026f).coerceIn(11f, 30f)
-        val lines = metadata.asSequence().take(3).map { it.take(64) }.toList().ifEmpty { listOf("YOHAKU") }
+        val textSize = (min(width, height) * 0.026f * recipe.watermarkScale).coerceIn(9f, 48f)
+        val label = recipe.watermarkText.trim().ifBlank { "YOHAKU" }.take(64)
+        val allLines = buildList {
+            addAll(metadata)
+            recipe.photographerName.trim().takeIf(String::isNotEmpty)?.let { add(it) }
+        }.asSequence().map { it.take(64) }.take(5).toList()
+        val lines = allLines
         val canvas = Canvas(bitmap)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = recipe.watermarkColor
             this.textSize = textSize
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             setShadowLayer(2f, 0f, 1f, Color.BLACK)
         }
         val detail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 255, 255, 255)
+            color = (recipe.watermarkColor and 0x00ffffff) or (0xdc shl 24)
             this.textSize = textSize * 0.72f
             typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
             setShadowLayer(2f, 0f, 1f, Color.BLACK)
         }
         val rule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 255, 255, 255)
+            color = recipe.watermarkColor
             strokeWidth = (textSize * 0.07f).coerceAtLeast(1f)
         }
-        val label = "YOHAKU"
+        val isRight = recipe.watermarkPosition == WatermarkPosition.BOTTOM_RIGHT || recipe.watermarkPosition == WatermarkPosition.TOP_RIGHT
+        val isTop = recipe.watermarkPosition == WatermarkPosition.TOP_LEFT || recipe.watermarkPosition == WatermarkPosition.TOP_RIGHT
+        val anchorX = if (isRight) width - margin else margin
+        val baseline = if (isTop) margin + textSize else height - margin - textSize * (lines.size * 0.78f)
+        fun drawAligned(value: String, x: Float, y: Float, paint: Paint, right: Boolean = isRight) {
+            canvas.drawText(value, if (right) x - paint.measureText(value) else x, y, paint)
+        }
 
         when (style) {
-            WatermarkStyle.NONE -> Unit
+            WatermarkStyle.NONE -> lines.forEachIndexed { i, line ->
+                drawAligned(line, anchorX, baseline + i * textSize * 0.78f, detail)
+            }
             WatermarkStyle.CLASSIC -> {
-                val x = margin
-                val y = height - margin - textSize * (lines.size + 1)
-                canvas.drawText(label, x, y, text)
-                canvas.drawLine(x, y + textSize * 0.28f, x + text.measureText(label), y + textSize * 0.28f, rule)
-                lines.forEachIndexed { i, line -> canvas.drawText(line, x, y + textSize * (1.05f + i * 0.78f), detail) }
+                val y = if (isTop) margin + textSize else baseline - textSize * 0.9f
+                drawAligned(label, anchorX, y, text)
+                val labelX = if (isRight) anchorX - text.measureText(label) else anchorX
+                canvas.drawLine(labelX, y + textSize * 0.28f, labelX + text.measureText(label), y + textSize * 0.28f, rule)
+                lines.forEachIndexed { i, line -> drawAligned(line, anchorX, y + textSize * (1.05f + i * 0.78f), detail) }
             }
             WatermarkStyle.TECH -> {
-                val x = margin
-                val y = height - margin - textSize * (lines.size + 1)
                 val bracket = textSize * 0.38f
-                canvas.drawLine(x, y - textSize * 0.35f, x + bracket, y - textSize * 0.35f, rule)
-                canvas.drawLine(x, y - textSize * 0.35f, x, y + textSize * (0.15f + lines.size * 0.78f), rule)
-                canvas.drawText(label, x + bracket * 1.4f, y, text)
-                lines.forEachIndexed { i, line -> canvas.drawText(line, x + bracket * 1.4f, y + textSize * (0.9f + i * 0.78f), detail) }
+                val y = if (isTop) margin + textSize else baseline - textSize * 0.9f
+                val blockX = if (isRight) anchorX - max(text.measureText(label), lines.maxOfOrNull(detail::measureText) ?: 0f) - bracket * 1.5f else anchorX
+                val edgeX = if (isRight) blockX + max(text.measureText(label), lines.maxOfOrNull(detail::measureText) ?: 0f) + bracket * 1.35f else blockX
+                canvas.drawLine(if (isRight) edgeX else blockX, y - textSize * 0.35f, if (isRight) edgeX - bracket else blockX + bracket, y - textSize * 0.35f, rule)
+                canvas.drawLine(if (isRight) edgeX else blockX, y - textSize * 0.35f, if (isRight) edgeX else blockX, y + textSize * (0.15f + lines.size * 0.78f), rule)
+                drawAligned(label, if (isRight) edgeX - bracket * 1.4f else blockX + bracket * 1.4f, y, text, right = isRight)
+                lines.forEachIndexed { i, line -> drawAligned(line, if (isRight) edgeX - bracket * 1.4f else blockX + bracket * 1.4f, y + textSize * (0.9f + i * 0.78f), detail, right = isRight) }
             }
             WatermarkStyle.MINIMAL -> {
-                val line = lines.first()
-                val x = max(margin, width - margin - detail.measureText(line))
-                val y = height - margin
-                canvas.drawText(line, x, y, detail)
-                canvas.drawLine(x, y + textSize * 0.22f, x + detail.measureText(line), y + textSize * 0.22f, rule)
+                val line = lines.firstOrNull() ?: label
+                drawAligned(line, anchorX, if (isTop) baseline + textSize else height - margin, detail)
+                val lineWidth = detail.measureText(line)
+                val x = if (isRight) anchorX - lineWidth else anchorX
+                val y = if (isTop) baseline + textSize else height - margin
+                canvas.drawLine(x, y + textSize * 0.22f, x + lineWidth, y + textSize * 0.22f, rule)
             }
             WatermarkStyle.RANGEFINDER -> {
-                val x = margin
-                val y = height - margin
+                val y = if (isTop) baseline else height - margin
+                val blockWidth = text.measureText(label) + textSize * 0.42f
+                val x = if (isRight) anchorX - blockWidth else anchorX
                 val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(208, 64, 54) }
                 canvas.drawCircle(x + textSize * 0.18f, y - textSize * 0.34f, textSize * 0.12f, dot)
-                canvas.drawText("YOHAKU", x + textSize * 0.42f, y, text)
+                canvas.drawText(label, x + textSize * 0.42f, y, text)
                 val subtitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(220, 255, 255, 255)
+                    color = (recipe.watermarkColor and 0x00ffffff) or (0xdc shl 24)
                     this.textSize = textSize * 0.58f
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                     setShadowLayer(2f, 0f, 1f, Color.BLACK)
                 }
-                canvas.drawText("RANGEFINDER", x + textSize * 0.42f, y + textSize * 0.66f, subtitle)
+                val subtitleText = lines.firstOrNull() ?: "RANGEFINDER"
+                canvas.drawText(subtitleText, x + textSize * 0.42f, y + textSize * 0.66f, subtitle)
             }
         }
     }
