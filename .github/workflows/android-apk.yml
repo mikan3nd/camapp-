@@ -1,4 +1,4 @@
-name: Android APK
+name: Android APK（署名・検証）
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       signed_candidate:
-        description: "Build and verify a signed release APK artifact without publishing a GitHub Release"
+        description: "GitHub Releaseを公開せずに署名付きAPKを作成・検証します"
         required: false
         type: boolean
         default: false
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    name: Build and verify Android APK
+    name: Android APKをビルド・検証
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -105,13 +105,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          name: Yohaku Camera ${{ github.ref_name }}
-          generate_release_notes: true
+          name: 余白カメラ ${{ github.ref_name }}
+          generate_release_notes: false
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            This release contains the custom-keystore-signed APK. The APK signature is verified in the corresponding GitHub Actions run.
-            ${{ contains(github.ref_name, '-') && 'Pre-release build: not all Phase 1–3 items in the development plan are implemented or device-validated.' || 'Stable release.' }}
+            このリリースには独自Keystoreで署名したAPKを収録しています。署名は対応するGitHub Actions実行内で検証済みです。
+            ${{ contains(github.ref_name, '-') && 'プレビュー版：開発計画書Phase 1〜3の全項目は未実装で、実機検証も完了していません。' || '安定版。' }}
           files: release-assets/*
 
       - name: Remove temporary release keystore
