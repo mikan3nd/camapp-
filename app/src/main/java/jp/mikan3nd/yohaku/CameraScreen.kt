@@ -18,12 +18,14 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -41,6 +43,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -52,6 +55,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -97,6 +102,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 private val ScreenInk = Color(0xFF10110F)
@@ -106,29 +112,76 @@ private val ScreenMuted = Color(0xFFAAA69D)
 private val ScreenBrass = Color(0xFFDDBB80)
 private const val FLASH_MODE_TORCH = 3
 
+private enum class CameraPage { CAMERA, SETTINGS, INFO, LICENSES, EDITOR }
+
 @Composable
 fun YohakuCameraApp(provider: ProcessCameraProvider?) {
-    var showingLicenses by remember { mutableStateOf(false) }
-    var showingEditor by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(CameraPage.CAMERA) }
+    var returnPage by remember { mutableStateOf(CameraPage.SETTINGS) }
     var editorPhoto by remember { mutableStateOf<Uri?>(null) }
-    if (showingLicenses) {
-        OpenSourceLicensesScreen(onBack = { showingLicenses = false })
-    } else if (showingEditor) {
-        PhotoEditorScreen(initialPhoto = editorPhoto, onBack = { showingEditor = false })
-    } else {
-        CameraHome(
+    var editorLook by remember { mutableStateOf(PhotoLookPreset.NATURAL) }
+    var selectedLook by remember { mutableStateOf(PhotoLookPreset.NATURAL) }
+    var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
+    var timerSeconds by remember { mutableIntStateOf(0) }
+    var gridVisible by remember { mutableStateOf(true) }
+
+    when (page) {
+        CameraPage.CAMERA -> CameraHome(
             provider = provider,
-            onOpenLicenses = { showingLicenses = true },
-            onOpenEditor = { photo -> editorPhoto = photo; showingEditor = true }
+            flashMode = flashMode,
+            onFlashModeChange = { flashMode = it },
+            timerSeconds = timerSeconds,
+            onTimerSecondsChange = { timerSeconds = it },
+            gridVisible = gridVisible,
+            onGridVisibleChange = { gridVisible = it },
+            selectedLook = selectedLook,
+            onLookSelected = { selectedLook = it },
+            onOpenSettings = { page = CameraPage.SETTINGS },
+            onOpenEditor = { photo, look -> editorPhoto = photo; editorLook = look; page = CameraPage.EDITOR }
+        )
+        CameraPage.SETTINGS -> CameraSettingsScreen(
+            flashMode = flashMode,
+            onFlashModeChange = { flashMode = it },
+            timerSeconds = timerSeconds,
+            onTimerSecondsChange = { timerSeconds = it },
+            gridVisible = gridVisible,
+            onGridVisibleChange = { gridVisible = it },
+            onBack = { page = CameraPage.CAMERA },
+            onOpenInfo = { page = CameraPage.INFO },
+            onOpenLicenses = { returnPage = CameraPage.SETTINGS; page = CameraPage.LICENSES }
+        )
+        CameraPage.INFO -> AppInfoScreen(
+            onBack = { page = CameraPage.SETTINGS },
+            onOpenLicenses = { returnPage = CameraPage.INFO; page = CameraPage.LICENSES }
+        )
+        CameraPage.LICENSES -> OpenSourceLicensesScreen(onBack = { page = returnPage })
+        CameraPage.EDITOR -> PhotoEditorScreen(
+            initialPhoto = editorPhoto,
+            initialLook = editorLook,
+            onBack = { page = CameraPage.CAMERA }
         )
     }
 }
 
 @Composable
-private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> Unit, onOpenEditor: (Uri?) -> Unit) {
+private fun CameraHome(
+    provider: ProcessCameraProvider?,
+    flashMode: Int,
+    onFlashModeChange: (Int) -> Unit,
+    timerSeconds: Int,
+    onTimerSecondsChange: (Int) -> Unit,
+    gridVisible: Boolean,
+    onGridVisibleChange: (Boolean) -> Unit,
+    selectedLook: PhotoLookPreset,
+    onLookSelected: (PhotoLookPreset) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: (Uri?, PhotoLookPreset) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val liveLookReference = remember { AtomicReference(selectedLook) }
+    SideEffect { liveLookReference.set(selectedLook) }
     var hasCameraPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
@@ -142,9 +195,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
     var recordingActive by remember { mutableStateOf(false) }
     var audioGrantedForRecording by remember { mutableStateOf(false) }
     var startRecordingRequested by remember { mutableStateOf(false) }
-    var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
-    var gridVisible by remember { mutableStateOf(true) }
-    var timerSeconds by remember { mutableIntStateOf(0) }
+    var levelVisible by remember { mutableStateOf(true) }
     var exposureRange by remember { mutableStateOf(-2f..2f) }
     var hasExposureCompensation by remember { mutableStateOf(false) }
     var exposureStepEv by remember { mutableFloatStateOf(1f) }
@@ -203,13 +254,24 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                 .setQualitySelector(QualitySelector.from(Quality.SD))
                 .build()
             val videoRecorder = VideoCapture.withOutput(recorder)
+            val liveEffect = createCameraLookEffect(
+                preset = { liveLookReference.get() },
+                targets = CameraEffect.PREVIEW or (if (videoMode) CameraEffect.VIDEO_CAPTURE else 0),
+                onError = { cameraError = "ライブ効果を適用できませんでした: ${it.message ?: "CameraX error"}" },
+            )
+            var liveEffectClosed = false
             try {
                 provider.unbindAll()
-                camera = if (videoMode) {
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.Builder().requireLensFacing(facing).build(), preview, videoRecorder)
-                } else {
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.Builder().requireLensFacing(facing).build(), preview, stillCapture)
-                }
+                val group = UseCaseGroup.Builder()
+                    .addUseCase(preview)
+                    .addUseCase(if (videoMode) videoRecorder else stillCapture)
+                    .addEffect(liveEffect.cameraEffect)
+                    .build()
+                camera = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.Builder().requireLensFacing(facing).build(),
+                    group,
+                )
                 imageCapture = if (videoMode) null else stillCapture
                 videoCapture = if (videoMode) videoRecorder else null
                 cameraError = null
@@ -230,6 +292,8 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                 }
                 zoomValue = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
             } catch (_: Exception) {
+                runCatching { liveEffect.close() }
+                liveEffectClosed = true
                 camera = null
                 imageCapture = null
                 videoCapture = null
@@ -240,6 +304,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                 videoRecording = null
                 recordingActive = false
                 runCatching { provider.unbindAll() }
+                if (!liveEffectClosed) runCatching { liveEffect.close() }
                 camera = null
                 imageCapture = null
                 videoCapture = null
@@ -290,7 +355,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
         }
     }
 
-    LaunchedEffect(captureRequested, imageCapture, timerSeconds) {
+    LaunchedEffect(captureRequested, imageCapture) {
         if (!captureRequested) return@LaunchedEffect
         captureRequested = false
         val capture = imageCapture
@@ -406,39 +471,27 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
         modifier = Modifier.fillMaxSize().background(ScreenInk)
             .padding(WindowInsets.statusBars.asPaddingValues())
             .padding(WindowInsets.navigationBars.asPaddingValues())
-            .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("余白", color = ScreenPaper, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
-                Text("NATURAL CAMERA  ·  PHASE 2/3", color = ScreenMuted, fontSize = 9.sp, letterSpacing = 1.5.sp)
+        Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            CameraToolbarButton("ϟ", "光", flashLabel(flashMode), Modifier.weight(1f)) {
+                onFlashModeChange(nextFlashMode(flashMode))
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolChip(label = when (flashMode) {
-                    ImageCapture.FLASH_MODE_AUTO -> "FLASH A"
-                    ImageCapture.FLASH_MODE_ON -> "FLASH ON"
-                    ImageCapture.FLASH_MODE_OFF -> "FLASH OFF"
-                    else -> "TORCH"
-                }, onClick = {
-                    flashMode = when (flashMode) {
-                        ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                        ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-                        ImageCapture.FLASH_MODE_OFF -> FLASH_MODE_TORCH
-                        else -> ImageCapture.FLASH_MODE_AUTO
-                    }
-                })
-                ToolChip("現像", onClick = { onOpenEditor(latestPhoto) })
-                ToolChip("設定 / OSS", onClick = onOpenLicenses)
+            CameraToolbarButton("◷", "タイマー", if (timerSeconds == 0) "OFF" else "${timerSeconds}秒", Modifier.weight(1f)) {
+                onTimerSecondsChange(nextTimer(timerSeconds))
             }
+            CameraToolbarButton("▦", "グリッド", if (gridVisible) "ON" else "OFF", Modifier.weight(1f)) {
+                onGridVisibleChange(!gridVisible)
+            }
+            CameraToolbarButton("⌖", "水平器", if (levelVisible) "ON" else "OFF", Modifier.weight(1f)) {
+                levelVisible = !levelVisible
+            }
+            CameraToolbarButton("⚙", "設定", "", Modifier.weight(1f), onOpenSettings)
         }
 
         Box(
-            modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(ScreenPanel),
+            modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(ScreenPanel),
             contentAlignment = Alignment.Center
         ) {
             if (hasCameraPermission && provider != null && camera != null) {
@@ -449,9 +502,7 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                             detectTapGestures { point ->
                                 focusMarker = point
                                 val metering = previewView.meteringPointFactory.createPoint(point.x, point.y)
-                                val action = FocusMeteringAction.Builder(metering)
-                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                                    .build()
+                                val action = FocusMeteringAction.Builder(metering).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
                                 runCatching { camera?.cameraControl?.startFocusAndMetering(action) }
                                 scope.launch { delay(1_100); focusMarker = null }
                             }
@@ -475,14 +526,12 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                         drawLine(line, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.dp.toPx())
                         drawLine(line, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.dp.toPx())
                     }
-                    rotate(tiltDegrees, pivot = Offset(size.width / 2f, size.height / 2f)) {
+                    if (levelVisible) rotate(tiltDegrees, pivot = Offset(size.width / 2f, size.height / 2f)) {
                         val centerY = size.height * 0.16f
                         drawLine(
                             color = if (kotlin.math.abs(tiltDegrees) < 1.2f) Color(0xFFB8D7A2) else ScreenBrass.copy(alpha = 0.9f),
-                            start = Offset(size.width * 0.38f, centerY),
-                            end = Offset(size.width * 0.62f, centerY),
-                            strokeWidth = 3.dp.toPx(),
-                            cap = StrokeCap.Round
+                            start = Offset(size.width * 0.38f, centerY), end = Offset(size.width * 0.62f, centerY),
+                            strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round
                         )
                     }
                     focusMarker?.let { point ->
@@ -493,28 +542,13 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                         drawLine(ScreenBrass, Offset(point.x, point.y + 18.dp.toPx()), Offset(point.x, point.y + 32.dp.toPx()), 1.dp.toPx())
                     }
                 }
-                Row(
-                    Modifier.align(Alignment.TopStart).padding(12.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("●", color = Color(0xFFB8D7A2), fontSize = 9.sp)
-                    Text("  NO APP FILTER", color = Color.White, fontSize = 10.sp, letterSpacing = 1.2.sp)
-                }
-                ToolChip(
-                    label = when { recordingActive -> "● REC"; !videoMode -> "PHOTO"; logMode -> "2S LOG"; else -> "VIDEO" },
-                    onClick = {
-                        if (!recordingActive) {
-                            when { !videoMode -> { videoMode = true; logMode = false }; !logMode -> logMode = true; else -> { videoMode = false; logMode = false } }
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                Text(
+                    "LIVE  ·  ${selectedLook.label()}",
+                    Modifier.align(Alignment.TopStart).padding(10.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.48f)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = Color.White, fontSize = 10.sp
                 )
-                if (countdown > 0) {
-                    Text("$countdown", color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Light)
-                }
-                cameraError?.let {
-                    Text(it, Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Color.White, textAlign = TextAlign.Center)
-                }
+                if (countdown > 0) Text("$countdown", color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Light)
+                cameraError?.let { Text(it, Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Color.White, textAlign = TextAlign.Center) }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (provider == null && hasCameraPermission) {
@@ -522,33 +556,25 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                         Text("カメラを準備しています", color = ScreenMuted, fontSize = 13.sp)
                     } else if (!hasCameraPermission) {
                         Text("カメラへのアクセスが必要です", color = ScreenPaper, fontSize = 15.sp)
-                        Button(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                            Text("カメラを許可")
-                        }
-                    } else {
-                        Text(cameraError ?: "カメラを利用できません", color = ScreenMuted)
-                    }
+                        Button(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) { Text("カメラを許可") }
+                    } else Text(cameraError ?: "カメラを利用できません", color = ScreenMuted)
                 }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("EV", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.size(width = 36.dp, height = 20.dp))
+                Text("EV", color = ScreenMuted, fontSize = 11.sp, modifier = Modifier.size(width = 36.dp, height = 24.dp))
                 Slider(
                     value = exposureValue.coerceIn(exposureRange.start, exposureRange.endInclusive),
-                    onValueChange = { value ->
-                        exposureValue = value
-                        camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt())
-                    },
-                    valueRange = exposureRange,
-                    enabled = camera != null && hasExposureCompensation,
+                    onValueChange = { value -> exposureValue = value; camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt()) },
+                    valueRange = exposureRange, enabled = camera != null && hasExposureCompensation,
                     modifier = Modifier.weight(1f).height(32.dp)
                 )
-                Text("${if (exposureValue >= 0) "+" else ""}${"%.1f".format(Locale.US, exposureValue)}", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 20.dp), textAlign = TextAlign.End)
+                Text("${if (exposureValue >= 0) "+" else ""}${"%.1f".format(Locale.US, exposureValue)}", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 24.dp), textAlign = TextAlign.End)
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("ZOOM", color = ScreenMuted, fontSize = 9.sp, modifier = Modifier.size(width = 36.dp, height = 20.dp))
+                Text("ZOOM", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.size(width = 36.dp, height = 24.dp))
                 val zoomState = camera?.cameraInfo?.zoomState?.value
                 val minZoom = zoomState?.minZoomRatio ?: 1f
                 val deviceMaxZoom = zoomState?.maxZoomRatio ?: minZoom
@@ -557,61 +583,66 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                 Slider(
                     value = zoomValue.coerceIn(minZoom, maxZoom),
                     onValueChange = { value -> zoomValue = value; camera?.cameraControl?.setZoomRatio(value) },
-                    valueRange = minZoom..maxZoom,
-                    enabled = camera != null && hasZoom,
+                    valueRange = minZoom..maxZoom, enabled = camera != null && hasZoom,
                     modifier = Modifier.weight(1f).height(32.dp)
                 )
-                Text("${"%.1f".format(Locale.US, zoomValue)}×", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 20.dp), textAlign = TextAlign.End)
+                Text("${"%.1f".format(Locale.US, zoomValue)}×", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 24.dp), textAlign = TextAlign.End)
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("撮影モード", color = ScreenMuted, fontSize = 10.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                ModeChip("写真", !videoMode) { if (!recordingActive) { videoMode = false; logMode = false } }
+                ModeChip("動画", videoMode && !logMode) { if (!recordingActive) { videoMode = true; logMode = false } }
+                ModeChip("2秒ログ", videoMode && logMode) { if (!recordingActive) { videoMode = true; logMode = true } }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("ルック", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 9.dp))
+                listOf(PhotoLookPreset.NATURAL, PhotoLookPreset.FILM_35MM, PhotoLookPreset.CCD_Y2K, PhotoLookPreset.RANGEFINDER).forEach { look ->
+                    ModeChip(look.label(), selectedLook == look) { onLookSelected(look) }
+                }
             }
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(top = 1.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().height(78.dp).padding(bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
-                if (latestPhoto != null) {
-                    AndroidView(
-                        factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
-                        update = { it.setImageURI(latestPhoto) },
-                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable { openPhoto(context, latestPhoto) }
-                    )
-                } else if (latestVideo != null) {
-                    ToolChip("VIDEO", onClick = { openVideo(context, latestVideo) })
-                } else {
-                    ToolChip("GALLERY", onClick = { openGallery(context) })
+            Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(ScreenPanel).clickable {
+                when {
+                    latestPhoto != null -> openPhoto(context, latestPhoto)
+                    latestVideo != null -> openVideo(context, latestVideo)
+                    else -> openGallery(context)
                 }
+            }, contentAlignment = Alignment.Center) {
+                if (latestPhoto != null) AndroidView(
+                    factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
+                    update = { it.setImageURI(latestPhoto) }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+                ) else Text(if (latestVideo != null) "▶" else "▧", color = ScreenPaper, fontSize = 22.sp)
             }
-            ToolChip(if (timerSeconds == 0) "TIMER OFF" else "TIMER ${timerSeconds}s", onClick = {
-                if (videoMode) return@ToolChip
-                timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
-            })
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("現像", color = ScreenPaper, fontSize = 10.sp)
+                ToolChip("開く", onClick = { onOpenEditor(latestPhoto, selectedLook) })
+            }
             Surface(
-                modifier = Modifier.size(76.dp).clickable(enabled = camera != null && (videoMode || !captureBusy)) {
+                modifier = Modifier.size(70.dp).clickable(enabled = camera != null && (videoMode || !captureBusy)) {
                     if (camera == null) return@clickable
                     if (videoMode) {
                         if (recordingActive) videoRecording?.stop()
                         else if (videoCapture == null) Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
                         else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            audioGrantedForRecording = true
-                            startRecordingRequested = true
-                        } else {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                            audioGrantedForRecording = true; startRecordingRequested = true
+                        } else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         return@clickable
                     }
                     if (captureBusy) return@clickable
                     captureBusy = true
-                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-                    ) {
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                         storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    } else {
-                        captureRequested = true
-                    }
-                },
-                shape = CircleShape,
+                    } else captureRequested = true
+                }, shape = CircleShape,
                 color = if (videoMode && recordingActive) Color(0xFFE85454) else ScreenBrass,
                 border = androidx.compose.foundation.BorderStroke(4.dp, Color.White.copy(alpha = 0.82f))
             ) {
@@ -620,11 +651,59 @@ private fun CameraHome(provider: ProcessCameraProvider?, onOpenLicenses: () -> U
                     else Box(Modifier.size(if (videoMode) 22.dp else 14.dp).clip(CircleShape).background(if (videoMode) Color(0xFFD93030) else ScreenInk))
                 }
             }
-            ToolChip(if (gridVisible) "GRID ON" else "GRID OFF", onClick = { gridVisible = !gridVisible })
-            ToolChip(if (facing == CameraSelector.LENS_FACING_BACK) "FRONT" else "REAR", onClick = {
-                if (!recordingActive) facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-            })
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("カメラ", color = ScreenPaper, fontSize = 10.sp)
+                ToolChip("⇄", onClick = {
+                    if (!recordingActive) facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                })
+            }
         }
+    }
+}
+
+private fun nextFlashMode(mode: Int): Int = when (mode) {
+    ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+    ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+    ImageCapture.FLASH_MODE_OFF -> FLASH_MODE_TORCH
+    else -> ImageCapture.FLASH_MODE_AUTO
+}
+
+private fun flashLabel(mode: Int): String = when (mode) {
+    ImageCapture.FLASH_MODE_AUTO -> "自動"
+    ImageCapture.FLASH_MODE_ON -> "常時"
+    ImageCapture.FLASH_MODE_OFF -> "切"
+    else -> "ライト"
+}
+
+private fun nextTimer(seconds: Int): Int = when (seconds) { 0 -> 3; 3 -> 10; else -> 0 }
+
+private fun PhotoLookPreset.label(): String = when (this) {
+    PhotoLookPreset.NATURAL -> "ナチュラル"
+    PhotoLookPreset.FILM_35MM -> "35mmフィルム"
+    PhotoLookPreset.CCD_Y2K -> "CCD Y2K"
+    PhotoLookPreset.RANGEFINDER -> "レンジファインダー"
+}
+
+@Composable
+private fun CameraToolbarButton(icon: String, title: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier = modifier.height(50.dp).clip(RoundedCornerShape(11.dp)).clickable(onClick = onClick),
+        color = Color(0xFF171815), shape = RoundedCornerShape(11.dp)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(icon, color = ScreenBrass, fontSize = 17.sp, lineHeight = 19.sp)
+            Text(if (value.isBlank()) title else "$title $value", color = ScreenPaper, fontSize = 8.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
+        color = if (selected) ScreenBrass else ScreenPanel, shape = RoundedCornerShape(18.dp)
+    ) {
+        Text(label, Modifier.padding(horizontal = 13.dp, vertical = 8.dp), color = if (selected) ScreenInk else ScreenPaper, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
     }
 }
 
@@ -665,6 +744,134 @@ private fun openVideo(context: Context, uri: Uri?) {
         .onFailure { Toast.makeText(context, "動画プレーヤーが見つかりません", Toast.LENGTH_SHORT).show() }
 }
 
+@Composable
+private fun CameraSettingsScreen(
+    flashMode: Int,
+    onFlashModeChange: (Int) -> Unit,
+    timerSeconds: Int,
+    onTimerSecondsChange: (Int) -> Unit,
+    gridVisible: Boolean,
+    onGridVisibleChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onOpenInfo: () -> Unit,
+    onOpenLicenses: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().background(ScreenInk)
+            .padding(WindowInsets.statusBars.asPaddingValues()).padding(WindowInsets.navigationBars.asPaddingValues())
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        ScreenHeader("カメラ設定", "レンジファインダー", onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSectionTitle("撮影")
+            SettingsCard {
+                SettingsEntry("セルフタイマー", "撮影前のカウントダウン時間") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(0, 3, 10).forEach { seconds ->
+                            ModeChip(if (seconds == 0) "オフ" else "${seconds}秒", timerSeconds == seconds) { onTimerSecondsChange(seconds) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                SettingsEntry("フラッシュ", "写真のフラッシュ／連続ライト") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(ImageCapture.FLASH_MODE_AUTO, ImageCapture.FLASH_MODE_ON, ImageCapture.FLASH_MODE_OFF, FLASH_MODE_TORCH).forEach { mode ->
+                            ModeChip(flashLabel(mode), flashMode == mode) { onFlashModeChange(mode) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                SettingsEntry("構図グリッド", "プレビューに三分割線を表示", trailing = if (gridVisible) "オン" else "オフ", onClick = { onGridVisibleChange(!gridVisible) })
+            }
+            SettingsSectionTitle("アプリ")
+            SettingsCard {
+                SettingsEntry("アプリ情報・プライバシー", "利用機能とデータの扱いを確認", trailing = "›", onClick = onOpenInfo)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                SettingsEntry("オープンソースライセンス", "NOTICEとライセンス全文を表示", trailing = "›", onClick = onOpenLicenses)
+            }
+            Text("設定はこの端末上でカメラ操作に使用されます。フラッシュの動作は端末・レンズにより異なる場合があります。", color = ScreenMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun AppInfoScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(ScreenInk)
+            .padding(WindowInsets.statusBars.asPaddingValues()).padding(WindowInsets.navigationBars.asPaddingValues())
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        ScreenHeader("アプリ情報", "余白 · レンジファインダー", onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsCard {
+                Text("余白", color = ScreenPaper, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("撮る前の時間も、写真の一部に。", color = ScreenBrass, fontSize = 13.sp)
+                Text("撮影と、撮影後の写真編集を楽しむためのカメラアプリです。", color = ScreenMuted, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+            SettingsSectionTitle("プライバシー概要")
+            SettingsCard {
+                Text("カメラ", color = ScreenPaper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("写真・動画の撮影とライブプレビューに使用します。", color = ScreenMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                Text("マイク", color = ScreenPaper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("動画に音声を含める場合に、Androidの許可を確認します。許可されない場合は音声なしで録画します。", color = ScreenMuted, fontSize = 12.sp, lineHeight = 18.sp)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                Text("写真・動画", color = ScreenPaper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("撮影したファイルは端末のメディア領域へ保存します。写真のフルルックは現像で適用し、ライブプレビュー／動画はCanvasによる軽い色味・粒子・CCD日付オーバーレイです。", color = ScreenMuted, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            SettingsCard {
+                SettingsEntry("オープンソースライセンス", "利用ライブラリ・NOTICE・Apache License 2.0全文", trailing = "›", onClick = onOpenLicenses)
+            }
+            Text("バージョン ${BuildConfig.VERSION_NAME}  (${BuildConfig.VERSION_CODE})", color = ScreenMuted, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun ScreenHeader(title: String, subtitle: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = ScreenPaper, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = ScreenMuted, fontSize = 10.sp, letterSpacing = 0.8.sp)
+        }
+        ToolChip("戻る", onClick = onBack)
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Text(title, Modifier.padding(start = 3.dp, top = 4.dp), color = ScreenBrass, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), color = ScreenPanel, shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+private fun SettingsEntry(
+    title: String,
+    summary: String,
+    trailing: String? = null,
+    onClick: (() -> Unit)? = null,
+    control: (@Composable () -> Unit)? = null
+) {
+    Column(
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, color = ScreenPaper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            trailing?.let { Text(it, color = ScreenBrass, fontSize = 13.sp) }
+        }
+        Text(summary, color = ScreenMuted, fontSize = 11.sp, lineHeight = 16.sp)
+        control?.invoke()
+    }
+}
+
 private data class LicenseEntry(val name: String, val version: String, val attribution: String, val url: String)
 
 @Composable
@@ -676,7 +883,7 @@ private fun OpenSourceLicensesScreen(onBack: () -> Unit) {
     var showNotice by remember { mutableStateOf(false) }
     val entries = remember {
         listOf(
-            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view / camera-video)", "1.4.1", "Copyright (c) The Android Open Source Project", "https://developer.android.com/media/camera/camerax"),
+            LicenseEntry("AndroidX CameraX (camera-core / camera-camera2 / camera-lifecycle / camera-view / camera-video / camera-effects)", "1.4.1", "Copyright (c) The Android Open Source Project", "https://developer.android.com/reference/androidx/camera/effects/OverlayEffect"),
             LicenseEntry("AndroidX Activity Compose", "1.10.0", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/activity"),
             LicenseEntry("AndroidX Compose UI / Foundation / Material 3", "Compose BOM 2024.12.01", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/compose"),
             LicenseEntry("AndroidX Lifecycle Runtime KTX", "2.8.7", "Copyright (c) The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),

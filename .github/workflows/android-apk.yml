@@ -108,8 +108,10 @@ jobs:
           name: Yohaku Camera ${{ github.ref_name }}
           generate_release_notes: true
           draft: false
-          prerelease: false
-          body: "This release contains the custom-keystore-signed release APK. The APK signature is verified in the corresponding GitHub Actions run."
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            This release contains the custom-keystore-signed APK. The APK signature is verified in the corresponding GitHub Actions run.
+            ${{ contains(github.ref_name, '-') && 'Pre-release build: not all Phase 1–3 items in the development plan are implemented or device-validated.' || 'Stable release.' }}
           files: release-assets/*
 
       - name: Remove temporary release keystore

@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,14 +76,14 @@ private val EditorMuted = Color(0xFFAAA69D)
 private val EditorBrass = Color(0xFFDDBB80)
 
 @Composable
-fun PhotoEditorScreen(initialPhoto: Uri?, onBack: () -> Unit) {
+fun PhotoEditorScreen(initialPhoto: Uri?, initialLook: PhotoLookPreset = PhotoLookPreset.NATURAL, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recipeStore = remember(context) { RecipeStore(context) }
     var sourceUri by remember { mutableStateOf(initialPhoto) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var recipe by remember { mutableStateOf(PhotoRecipe()) }
+    var recipe by remember(initialLook) { mutableStateOf(initialLook.createRecipe()) }
     var blurMode by remember { mutableStateOf(false) }
     var blurRects by remember { mutableStateOf(emptyList<android.graphics.RectF>()) }
     var activeBlurRect by remember { mutableStateOf<Rect?>(null) }
@@ -178,6 +179,7 @@ fun PhotoEditorScreen(initialPhoto: Uri?, onBack: () -> Unit) {
                     recipe,
                     lut,
                     blurRects = blurRects,
+                    capturedAt = exif?.capturedAt,
                     metadataLines = buildList {
                         exif?.camera?.let(::add)
                         exif?.capturedAt?.let(::add)
@@ -209,7 +211,14 @@ fun PhotoEditorScreen(initialPhoto: Uri?, onBack: () -> Unit) {
             busy = true
             try {
                 val rendered = withContext(Dispatchers.Default) {
-                    PhotoProcessor.render(original, recipe, lut, blurRects = blurRects, metadataLines = listOfNotNull(exif?.camera, exif?.capturedAt))
+                    PhotoProcessor.render(
+                        original,
+                        recipe,
+                        lut,
+                        blurRects = blurRects,
+                        metadataLines = listOfNotNull(exif?.camera, exif?.capturedAt),
+                        capturedAt = exif?.capturedAt,
+                    )
                 }
                 val tempFile = File(context.cacheDir, "yohaku-export-${System.currentTimeMillis()}.jpg")
                 try {
@@ -285,14 +294,33 @@ fun PhotoEditorScreen(initialPhoto: Uri?, onBack: () -> Unit) {
         }
         Text(if (blurMode) "プレビュー上をドラッグして、ナンバーや名札などのぼかし範囲を指定" else status, Modifier.fillMaxWidth().padding(vertical = 6.dp), color = EditorMuted, fontSize = 11.sp)
         Column(Modifier.weight(0.58f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("ルック", color = EditorMuted, fontSize = 11.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                PhotoLookPreset.entries.forEach { look ->
+                    EditorChip(if (recipe.lookPreset == look) "● ${look.title}" else look.title) {
+                        recipe = look.createRecipe().copy(keepGps = recipe.keepGps)
+                    }
+                }
+            }
             EditorSlider("露出", recipe.exposureStops, -4f..4f, "${"%.1f".format(Locale.US, recipe.exposureStops)} EV") { recipe = recipe.copy(exposureStops = it) }
             EditorSlider("粒子", recipe.grainAmount, 0f..1f, "${(recipe.grainAmount * 100).toInt()}%") { recipe = recipe.copy(grainAmount = it) }
             EditorSlider("周辺光量", recipe.vignetteAmount, 0f..1f, "${(recipe.vignetteAmount * 100).toInt()}%") { recipe = recipe.copy(vignetteAmount = it) }
             EditorSlider("ハレーション", recipe.halationAmount, 0f..1f, "${(recipe.halationAmount * 100).toInt()}%") { recipe = recipe.copy(halationAmount = it) }
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("透かし", Modifier.weight(1f), color = EditorPaper, fontSize = 12.sp)
-                WatermarkStyle.entries.forEach { style ->
-                    EditorChip(if (recipe.watermark == style) "● ${style.name}" else style.name) { recipe = recipe.copy(watermark = style) }
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    WatermarkStyle.entries.forEach { style ->
+                        EditorChip(if (recipe.watermark == style) "● ${style.name}" else style.name) { recipe = recipe.copy(watermark = style) }
+                    }
+                }
+            }
+            if (recipe.lookPreset == PhotoLookPreset.CCD_Y2K) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("CCD日付スタンプ", color = EditorPaper, fontSize = 12.sp)
+                        Text("画像の右下に橙色で焼き込み", color = EditorMuted, fontSize = 10.sp)
+                    }
+                    Switch(checked = recipe.dateStampEnabled, onCheckedChange = { recipe = recipe.copy(dateStampEnabled = it) })
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

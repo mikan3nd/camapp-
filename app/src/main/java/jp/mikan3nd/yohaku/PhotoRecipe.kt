@@ -7,7 +7,40 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Available watermark treatments for a photo recipe. */
-enum class WatermarkStyle { NONE, CLASSIC, TECH, MINIMAL }
+enum class WatermarkStyle { NONE, CLASSIC, TECH, MINIMAL, RANGEFINDER }
+
+/** Built-in looks; RANGEFINDER is an original homage and does not use third-party marks. */
+enum class PhotoLookPreset(val title: String, val shortLabel: String) {
+    NATURAL("ナチュラル", "STD"),
+    FILM_35MM("35mmフィルム", "FILM"),
+    CCD_Y2K("CCD / Y2K", "CCD"),
+    RANGEFINDER("レンジファインダー", "RF");
+
+    fun createRecipe(): PhotoRecipe = PhotoRecipe(
+        name = title,
+        lookPreset = this,
+        grainAmount = when (this) {
+            FILM_35MM -> 0.24f
+            CCD_Y2K -> 0.13f
+            RANGEFINDER -> 0.06f
+            NATURAL -> 0f
+        },
+        vignetteAmount = when (this) {
+            FILM_35MM -> 0.20f
+            CCD_Y2K -> 0.10f
+            RANGEFINDER -> 0.16f
+            NATURAL -> 0f
+        },
+        halationAmount = when (this) {
+            FILM_35MM -> 0.24f
+            CCD_Y2K -> 0.12f
+            RANGEFINDER -> 0.22f
+            NATURAL -> 0f
+        },
+        watermark = if (this == RANGEFINDER) WatermarkStyle.RANGEFINDER else WatermarkStyle.NONE,
+        dateStampEnabled = this == CCD_Y2K,
+    )
+}
 
 /** A portable set of photo adjustments and output preferences. */
 data class PhotoRecipe(
@@ -20,6 +53,8 @@ data class PhotoRecipe(
     val watermark: WatermarkStyle = WatermarkStyle.NONE,
     val keepGps: Boolean = false,
     val blurRadius: Float = 18f,
+    val lookPreset: PhotoLookPreset = PhotoLookPreset.NATURAL,
+    val dateStampEnabled: Boolean = false,
 ) {
     init {
         require(id.isNotBlank()) { "Recipe id must not be blank" }
@@ -57,13 +92,16 @@ data class PhotoRecipe(
         .put("watermark", watermark.name)
         .put("keepGps", keepGps)
         .put("blurRadius", blurRadius.toDouble())
+        .put("lookPreset", lookPreset.name)
+        .put("dateStampEnabled", dateStampEnabled)
 
     companion object {
         /** Decodes one versioned recipe JSON object, clamping finite numeric inputs to supported ranges. */
         fun decodeRecipe(json: String): PhotoRecipe {
             try {
                 val obj = JSONObject(json)
-                require(obj.getInt("version") == RECIPE_VERSION) { "Unsupported recipe version" }
+                val version = obj.getInt("version")
+                require(version in 1..RECIPE_VERSION) { "Unsupported recipe version" }
                 val rawName = requiredString(obj, "name").trim()
                 require(rawName.isNotEmpty()) { "Recipe name must not be blank" }
                 val name = rawName.take(MAX_NAME_LENGTH)
@@ -73,6 +111,13 @@ data class PhotoRecipe(
                 val watermark = WatermarkStyle.valueOf(requiredString(obj, "watermark"))
                 val keepGps = obj.get("keepGps") as? Boolean
                     ?: throw IllegalArgumentException("keepGps must be a boolean")
+                val lookPreset = if (version >= 2) {
+                    PhotoLookPreset.valueOf(requiredString(obj, "lookPreset"))
+                } else PhotoLookPreset.NATURAL
+                val dateStampEnabled = if (version >= 2) {
+                    obj.get("dateStampEnabled") as? Boolean
+                        ?: throw IllegalArgumentException("dateStampEnabled must be a boolean")
+                } else false
 
                 return PhotoRecipe(
                     id = id,
@@ -84,6 +129,8 @@ data class PhotoRecipe(
                     watermark = watermark,
                     keepGps = keepGps,
                     blurRadius = requiredFloat(obj, "blurRadius", BLUR_MIN, BLUR_MAX),
+                    lookPreset = lookPreset,
+                    dateStampEnabled = dateStampEnabled,
                 )
             } catch (e: Exception) {
                 if (e is IllegalArgumentException && e.message?.startsWith("Invalid recipe JSON:") == true) {
@@ -217,7 +264,7 @@ class RecipeStore(context: Context) {
     }
 }
 
-private const val RECIPE_VERSION = 1
+        private const val RECIPE_VERSION = 2
 private const val MAX_NAME_LENGTH = 80
 private const val EXPOSURE_MIN = -4f
 private const val EXPOSURE_MAX = 4f

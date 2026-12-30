@@ -5,6 +5,6 @@ The Yohaku Camera source code is licensed under the Apache License, Version 2.0.
 
 This product includes software developed by the Android Open Source Project (https://source.android.com/), Kotlin contributors (https://kotlinlang.org/), and JetBrains s.r.o. Components and versions are listed in THIRD_PARTY_NOTICES.md. The included components are licensed under the Apache License, Version 2.0. The full license text is provided in LICENSE and in the application at Settings > Open-source licenses.
 
-本アプリはAndroid Open Source ProjectのAndroidX CameraX、AndroidX Compose、AndroidX Activity、AndroidX Lifecycle、AndroidX ExifInterface、およびKotlinを利用します。各著作権表示、バージョン、公式情報はTHIRD_PARTY_NOTICES.mdを参照してください。各ライブラリはApache License 2.0に基づきます。ライセンス全文はLICENSEおよびアプリ内の「設定 › オープンソースライセンス」で確認できます。
+本アプリはAndroid Open Source ProjectのAndroidX CameraX（camera-effectsを含む）、AndroidX Compose、AndroidX Activity、AndroidX Lifecycle、AndroidX ExifInterface、およびKotlinを利用します。各著作権表示、バージョン、公式情報はTHIRD_PARTY_NOTICES.mdを参照してください。各ライブラリはApache License 2.0に基づきます。ライセンス全文はLICENSEおよびアプリ内の「設定 › オープンソースライセンス」で確認できます。
 
 This application does not include code from Open Camera, Adobe DNG SDK, or GPL/LGPL-licensed components. It does not implement a feature to mute or bypass the device's camera shutter sound.

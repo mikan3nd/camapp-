@@ -15,6 +15,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object PhotoProcessor {
     private const val MAX_PIXELS = 8_000_000L
@@ -26,7 +29,8 @@ object PhotoProcessor {
         recipe: PhotoRecipe,
         lut: CubeLut? = null,
         blurRects: List<RectF> = emptyList(),
-        metadataLines: List<String> = emptyList()
+        metadataLines: List<String> = emptyList(),
+        capturedAt: String? = null,
     ): Bitmap {
         require(!source.isRecycled && source.width > 0 && source.height > 0) { "Source bitmap is unavailable" }
 
@@ -48,10 +52,11 @@ object PhotoProcessor {
             }
         }
 
-        applyTone(output, recipe.exposureStops, recipe.grainAmount, recipe.vignetteAmount)
+        applyTone(output, recipe.exposureStops, recipe.grainAmount, recipe.vignetteAmount, recipe.lookPreset)
         if (recipe.halationAmount.isFinite() && recipe.halationAmount > 0f) {
             applyHighlightGlow(output, recipe.halationAmount.coerceIn(0f, 1f))
         }
+        if (recipe.dateStampEnabled) drawDateStamp(output, capturedAt)
         applyBlurRects(output, blurRects)
         drawWatermark(output, recipe.watermark, metadataLines)
         return output
@@ -66,7 +71,13 @@ object PhotoProcessor {
         return result
     }
 
-    private fun applyTone(bitmap: Bitmap, exposureStops: Float, grainAmount: Float, vignetteAmount: Float) {
+    private fun applyTone(
+        bitmap: Bitmap,
+        exposureStops: Float,
+        grainAmount: Float,
+        vignetteAmount: Float,
+        lookPreset: PhotoLookPreset,
+    ) {
         val width = bitmap.width
         val height = bitmap.height
         val pixels = IntArray(width * height)
@@ -88,14 +99,61 @@ object PhotoProcessor {
                 val nx = (x - cx) * invX
                 val radial = max(0.0, nx * nx + ny * ny - 0.12)
                 val shade = (1.0 - vignette * 0.46 * radial).coerceIn(0.12, 1.0)
-                val red = (((color ushr 16) and 0xff) * exposure * shade + noise).toInt().coerceIn(0, 255)
-                val green = (((color ushr 8) and 0xff) * exposure * shade + noise).toInt().coerceIn(0, 255)
-                val blue = ((color and 0xff) * exposure * shade + noise).toInt().coerceIn(0, 255)
+                val red = gradeChannel(((color ushr 16) and 0xff) * exposure * shade + noise, 0, lookPreset)
+                val green = gradeChannel(((color ushr 8) and 0xff) * exposure * shade + noise, 1, lookPreset)
+                val blue = gradeChannel((color and 0xff) * exposure * shade + noise, 2, lookPreset)
                 pixels[index] = (color and -0x1000000) or (red shl 16) or (green shl 8) or blue
             }
         }
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
     }
+
+    private fun gradeChannel(raw: Double, channel: Int, look: PhotoLookPreset): Int {
+        val input = (raw / 255.0).coerceAtLeast(0.0)
+        val value = when (look) {
+            PhotoLookPreset.NATURAL -> input
+            PhotoLookPreset.FILM_35MM -> {
+                val rolled = if (input > 0.72) 0.72 + (input - 0.72) / (1.0 + (input - 0.72) * 0.85) else input
+                val lifted = rolled + 0.035 * (1.0 - rolled).coerceAtLeast(0.0)
+                lifted + when (channel) { 0 -> 0.012; 2 -> -0.012; else -> 0.0 }
+            }
+            PhotoLookPreset.CCD_Y2K -> {
+                val clipped = input + 0.045 * input * input
+                clipped - 0.014 * (1.0 - input).coerceAtLeast(0.0) + when (channel) {
+                    0 -> -0.014
+                    2 -> 0.022
+                    else -> 0.0
+                }
+            }
+            PhotoLookPreset.RANGEFINDER -> {
+                val contrast = (input - 0.5) * 1.10 + 0.5
+                val rolled = if (contrast > 0.78) 0.78 + (contrast - 0.78) / (1.0 + (contrast - 0.78) * 1.2) else contrast
+                rolled + when (channel) { 0 -> 0.010; 2 -> -0.010; else -> 0.0 }
+            }
+        }
+        return (value * 255.0).toInt().coerceIn(0, 255)
+    }
+
+    private fun drawDateStamp(bitmap: Bitmap, capturedAt: String?) {
+        val date = capturedAt?.let(::parseExifDate)
+            ?: SimpleDateFormat("yy MM dd", Locale.US).format(Date())
+        val size = (min(bitmap.width, bitmap.height) * 0.041f).coerceIn(16f, 42f)
+        val margin = (size * 0.72f).coerceAtLeast(8f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 154, 77)
+            textSize = size
+            typeface = android.graphics.Typeface.create("sans-serif-mono", android.graphics.Typeface.BOLD)
+            setShadowLayer(2.5f, 1f, 1f, Color.BLACK)
+        }
+        val canvas = Canvas(bitmap)
+        canvas.drawText(date, bitmap.width - margin - paint.measureText(date), bitmap.height - margin, paint)
+    }
+
+    private fun parseExifDate(value: String): String? = runCatching {
+        val parts = value.trim().take(10).split(':')
+        require(parts.size == 3 && parts[0].length == 4 && parts[1].length == 2 && parts[2].length == 2)
+        "${parts[0].takeLast(2)} ${parts[1]} ${parts[2]}"
+    }.getOrNull()
 
     private fun hashNoise(x: Int, y: Int): Double {
         var value = x * 0x1f123bb5 + y * 0x5f356495 + 0x6d2b79f5
@@ -239,6 +297,20 @@ object PhotoProcessor {
                 val y = height - margin
                 canvas.drawText(line, x, y, detail)
                 canvas.drawLine(x, y + textSize * 0.22f, x + detail.measureText(line), y + textSize * 0.22f, rule)
+            }
+            WatermarkStyle.RANGEFINDER -> {
+                val x = margin
+                val y = height - margin
+                val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(208, 64, 54) }
+                canvas.drawCircle(x + textSize * 0.18f, y - textSize * 0.34f, textSize * 0.12f, dot)
+                canvas.drawText("YOHAKU", x + textSize * 0.42f, y, text)
+                val subtitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(220, 255, 255, 255)
+                    this.textSize = textSize * 0.58f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setShadowLayer(2f, 0f, 1f, Color.BLACK)
+                }
+                canvas.drawText("RANGEFINDER", x + textSize * 0.42f, y + textSize * 0.66f, subtitle)
             }
         }
     }

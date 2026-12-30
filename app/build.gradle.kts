@@ -12,11 +12,14 @@ android {
         applicationId = "jp.mikan3nd.yohaku"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.0-preview.1"
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     signingConfigs {
         create("release") {
             storeFile = rootProject.file(System.getenv("KEYSTORE_FILE") ?: "app/release.jks")
@@ -56,6 +59,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
     implementation("androidx.camera:camera-video:1.4.1")
+    implementation("androidx.camera:camera-effects:1.4.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
