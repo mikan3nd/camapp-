@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.hardware.camera2.CaptureRequest
 import android.graphics.ImageFormat
 import android.util.Range
@@ -14,6 +15,8 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.Surface
 import android.view.View
@@ -47,6 +50,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -92,6 +97,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -188,6 +194,7 @@ private fun CameraHome(
     onOpenEditor: (Uri?, PhotoLookPreset) -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val liveLookReference = remember { AtomicReference(selectedLook) }
@@ -236,6 +243,7 @@ private fun CameraHome(
     var captureBusy by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var toolsOpen by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPermission = granted
@@ -267,6 +275,26 @@ private fun CameraHome(
             implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         }
     }
+    var displayRotation by remember(previewView) { mutableIntStateOf(previewView.display?.rotation ?: Surface.ROTATION_0) }
+    DisposableEffect(context, previewView) {
+        val displays = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == previewView.display?.displayId) {
+                    displayRotation = previewView.display?.rotation ?: displayRotation
+                }
+            }
+        }
+        displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { displays.unregisterDisplayListener(listener) }
+    }
+    LaunchedEffect(configuration.orientation, displayRotation, imageCapture, videoCapture, secondaryVideoCapture) {
+        imageCapture?.targetRotation = displayRotation
+        videoCapture?.targetRotation = displayRotation
+        secondaryVideoCapture?.targetRotation = displayRotation
+    }
 
     DisposableEffect(
         provider, previewView, secondaryPreviewView, lifecycleOwner, facing, hasCameraPermission,
@@ -296,11 +324,11 @@ private fun CameraHome(
                     val secondaryInfo = combo.first { it.lensFacing != facing }
                     val primaryPreview = Preview.Builder().also { builder ->
                         selectedPhysicalLensId?.let { Camera2Interop.Extender(builder).setPhysicalCameraId(it) }
-                    }.build().also { it.surfaceProvider = previewView.surfaceProvider }
-                    val secondaryPreview = Preview.Builder().build().also { it.surfaceProvider = secondaryPreviewView.surfaceProvider }
-                    val primaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, selectedPhysicalLensId)
+                    }.build().also { it.surfaceProvider = previewView.surfaceProvider; it.targetRotation = displayRotation }
+                    val secondaryPreview = Preview.Builder().build().also { it.surfaceProvider = secondaryPreviewView.surfaceProvider; it.targetRotation = displayRotation }
+                    val primaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, selectedPhysicalLensId).also { it.targetRotation = displayRotation }
                     // Different concurrent sensors may expose different FPS modes; let CameraX/AE choose safely here.
-                    val secondaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, null, fpsRange = null)
+                    val secondaryRecorder = createVideoCapture(selectedFps, stabilizationEnabled, null, fpsRange = null).also { it.targetRotation = displayRotation }
                     val primaryConfig = ConcurrentCamera.SingleCameraConfig(
                         primaryInfo.getCameraSelector(),
                         UseCaseGroup.Builder().addUseCase(primaryPreview).addUseCase(primaryRecorder).build(),
@@ -319,12 +347,12 @@ private fun CameraHome(
                     hardwareCapabilities = readCameraHardwareCapabilities(context, provider, primaryInfo)
                     rawJpegSupported = false
                     rawJpegEnabled = false
-                    cameraError = "Dual録画は前後別々のMP4（SD画質設定）です。露出・MF・ズームは主カメラ側のみ、実fpsは端末制約に従います。"
+                    cameraError = null
                 } else {
                     val selector = cameraSelectorForFacing(facing)
                     val previewBuilder = Preview.Builder()
                     selectedPhysicalLensId?.let { id -> Camera2Interop.Extender(previewBuilder).setPhysicalCameraId(id) }
-                    val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
+                    val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider; it.targetRotation = displayRotation }
                     val selectedInfo = provider.getCameraInfo(selector)
                     rawJpegSupported = selectedPhysicalLensId == null && runCatching {
                         ImageCapture.getImageCaptureCapabilities(selectedInfo).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
@@ -335,12 +363,12 @@ private fun CameraHome(
                         .setFlashMode(if (flashMode == FLASH_MODE_TORCH) ImageCapture.FLASH_MODE_OFF else flashMode)
                     selectedPhysicalLensId?.let { id -> Camera2Interop.Extender(stillBuilder).setPhysicalCameraId(id) }
                     if (useRawJpeg) stillBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
-                    val stillCapture = stillBuilder.build()
+                    val stillCapture = stillBuilder.build().also { it.targetRotation = displayRotation }
                     val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
                     val videoRecorder = createVideoCapture(
                         selectedFps, stabilizationEnabled, selectedPhysicalLensId, recorder,
                         fpsRange = supportedFpsRange(context, provider, facing, selectedFps, selectedPhysicalLensId),
-                    )
+                    ).also { it.targetRotation = displayRotation }
                     liveEffect = createCameraLookEffect(
                         preset = { liveLookReference.get() },
                         targets = CameraEffect.PREVIEW or (if (videoMode) CameraEffect.VIDEO_CAPTURE else 0),
@@ -662,45 +690,61 @@ private fun CameraHome(
 
     LaunchedEffect(recordingActive, logMode) {
         if (recordingActive && logMode) {
-            delay(2_000)
+            delay(3_000)
             videoRecording?.stop()
             secondaryVideoRecording?.stop()
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().background(ScreenInk).verticalScroll(rememberScrollState())
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(Color.Black)
             .padding(WindowInsets.statusBars.asPaddingValues())
             .padding(WindowInsets.navigationBars.asPaddingValues())
-            .padding(horizontal = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            CameraToolbarButton("ϟ", "光", flashLabel(flashMode), Modifier.weight(1f)) {
-                if (!recordingActive) onFlashModeChange(nextFlashMode(flashMode))
+        val landscape = maxWidth > maxHeight
+        val selectedCaptureMode = when {
+            logMode -> CameraCaptureMode.LOG
+            videoMode -> CameraCaptureMode.VIDEO
+            else -> CameraCaptureMode.PHOTO
+        }
+        val onSelectCaptureMode: (CameraCaptureMode) -> Unit = { mode ->
+            if (!recordingActive) {
+                if (mode == CameraCaptureMode.PHOTO && dualCameraMode) dualCameraMode = false
+                when (mode) {
+                    CameraCaptureMode.PHOTO -> { videoMode = false; logMode = false }
+                    CameraCaptureMode.VIDEO -> { videoMode = true; logMode = false }
+                    CameraCaptureMode.LOG -> { videoMode = true; logMode = true }
+                }
             }
-            CameraToolbarButton("◷", "タイマー", if (timerSeconds == 0) "OFF" else "${timerSeconds}秒", Modifier.weight(1f)) {
-                onTimerSecondsChange(nextTimer(timerSeconds))
+        }
+        val onShutter: () -> Unit = {
+            if (camera != null && videoMode) {
+                if (recordingActive) {
+                    videoRecording?.stop()
+                    secondaryVideoRecording?.stop()
+                } else if (videoCapture == null) {
+                    Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
+                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    audioGrantedForRecording = true
+                    startRecordingRequested = true
+                } else {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            } else if (camera != null && !captureBusy) {
+                captureBusy = true
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else captureRequested = true
             }
-            CameraToolbarButton("▦", "グリッド", if (gridVisible) "ON" else "OFF", Modifier.weight(1f)) {
-                onGridVisibleChange(!gridVisible)
-            }
-            CameraToolbarButton("⌖", "水平器", if (levelVisible) "ON" else "OFF", Modifier.weight(1f)) {
-                levelVisible = !levelVisible
-            }
-            CameraToolbarButton("⚙", "設定", "", Modifier.weight(1f)) { if (!recordingActive) onOpenSettings() }
         }
 
-        Box(
-            modifier = Modifier.height(260.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(ScreenPanel),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (hasCameraPermission && provider != null && camera != null) {
                 AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
                 if (dualCameraMode && secondaryCamera != null) {
                     AndroidView(
                         factory = { secondaryPreviewView },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(9.dp).size(width = 104.dp, height = 142.dp)
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(width = 92.dp, height = 126.dp)
                             .clip(RoundedCornerShape(13.dp)).background(ScreenInk),
                     )
                 }
@@ -751,12 +795,17 @@ private fun CameraHome(
                     }
                 }
                 Text(
-                    "LIVE  ·  ${selectedLook.label()}",
-                    Modifier.align(Alignment.TopStart).padding(10.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.48f)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    "LIVE · ${selectedLook.label()}",
+                    Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 68.dp)
+                        .clip(CircleShape).background(Color.Black.copy(alpha = 0.42f)).padding(horizontal = 10.dp, vertical = 6.dp),
                     color = Color.White, fontSize = 10.sp
                 )
                 if (countdown > 0) Text("$countdown", color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Light)
-                cameraError?.let { Text(it, Modifier.align(Alignment.BottomCenter).padding(16.dp), color = Color.White, textAlign = TextAlign.Center) }
+                cameraError?.let {
+                    Text(it, Modifier.align(Alignment.TopCenter).padding(top = 112.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.52f)).padding(horizontal = 10.dp, vertical = 7.dp),
+                        color = Color.White, fontSize = 10.sp, textAlign = TextAlign.Center)
+                }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (provider == null && hasCameraPermission) {
@@ -770,201 +819,103 @@ private fun CameraHome(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("露出", color = ScreenMuted, fontSize = 10.sp)
-                ModeChip("Auto", !manualMode) { manualMode = false }
-                ModeChip("Manual", manualMode, enabled = hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode) { manualMode = true }
-                Text(if (dualCameraMode) "Dual中は手動露出OFF" else if (hardwareCapabilities.manualExposure) "ISO / SS" else "Camera2手動露出非対応", color = ScreenMuted, fontSize = 9.sp)
-            }
-            val isoRange = hardwareCapabilities.isoRange
-            val shutterRange = hardwareCapabilities.exposureTimeRangeNs
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("ISO", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.width(36.dp))
-                Slider(
-                    value = isoValue.toFloat().coerceIn((isoRange?.lower ?: 50).toFloat(), (isoRange?.upper ?: 3200).toFloat()),
-                    onValueChange = { isoValue = it.roundToInt() },
-                    valueRange = (isoRange?.lower ?: 50).toFloat()..(isoRange?.upper ?: 3200).toFloat(),
-                    enabled = camera != null && manualMode && hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode,
-                    modifier = Modifier.weight(1f).height(30.dp),
-                )
-                Text("$isoValue", color = ScreenPaper, fontSize = 10.sp, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
-            }
-            val shutterFraction = remember(exposureTimeNs, shutterRange) {
-                val range = shutterRange ?: Range(100_000L, 1_000_000_000L)
-                ((kotlin.math.ln(exposureTimeNs.coerceIn(range.lower, range.upper).toDouble()) - kotlin.math.ln(range.lower.toDouble())) /
-                    (kotlin.math.ln(range.upper.toDouble()) - kotlin.math.ln(range.lower.toDouble())).coerceAtLeast(0.0001)).toFloat().coerceIn(0f, 1f)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("SS", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.width(36.dp))
-                Slider(
-                    value = shutterFraction,
-                    onValueChange = { fraction ->
-                        val range = shutterRange ?: Range(100_000L, 1_000_000_000L)
-                        exposureTimeNs = kotlin.math.exp(kotlin.math.ln(range.lower.toDouble()) + fraction * (kotlin.math.ln(range.upper.toDouble()) - kotlin.math.ln(range.lower.toDouble()))).toLong()
-                    },
-                    valueRange = 0f..1f, enabled = camera != null && manualMode && hardwareCapabilities.manualExposure && !recordingActive && !dualCameraMode,
-                    modifier = Modifier.weight(1f).height(30.dp),
-                )
-                Text(formatExposureTime(exposureTimeNs), color = ScreenPaper, fontSize = 10.sp, modifier = Modifier.width(54.dp), textAlign = TextAlign.End)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ModeChip(
-                    if (manualFocusEnabled) "MF" else "AF", manualFocusEnabled,
-                    enabled = manualMode && hardwareCapabilities.manualFocus && !recordingActive && !dualCameraMode,
-                ) { manualFocusEnabled = !manualFocusEnabled }
-                Slider(
-                    value = focusDistance.coerceIn(0f, hardwareCapabilities.minimumFocusDistance.coerceAtLeast(0.01f)),
-                    onValueChange = { focusDistance = it }, valueRange = 0f..hardwareCapabilities.minimumFocusDistance.coerceAtLeast(0.01f),
-                    enabled = camera != null && manualMode && manualFocusEnabled && hardwareCapabilities.manualFocus && !recordingActive && !dualCameraMode,
-                    modifier = Modifier.weight(1f).height(30.dp),
-                )
-                Text(if (!hardwareCapabilities.manualFocus) "MF非対応" else "${"%.1f".format(Locale.US, focusDistance)}D", color = ScreenMuted, fontSize = 9.sp)
-            }
+        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+            CameraStatusBar(
+                manualMode = manualMode && hardwareCapabilities.manualExposure && !dualCameraMode,
+                isoValue = isoValue,
+                exposureTimeNs = exposureTimeNs,
+                exposureValue = exposureValue,
+                selectedLook = selectedLook,
+                recording = recordingActive,
+                onTools = { toolsOpen = true },
+            )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("EV", color = ScreenMuted, fontSize = 11.sp, modifier = Modifier.size(width = 36.dp, height = 24.dp))
-                Slider(
-                    value = exposureValue.coerceIn(exposureRange.start, exposureRange.endInclusive),
-                    onValueChange = { value -> exposureValue = value; if (!manualMode) camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt()) },
-                    valueRange = exposureRange, enabled = camera != null && hasExposureCompensation && !manualMode && !recordingActive && !dualCameraMode,
-                    modifier = Modifier.weight(1f).height(32.dp)
+        if (landscape) {
+            Box(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                CameraThumbnail(
+                    context, latestPhoto, latestVideo,
+                    onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                    landscape = true,
                 )
-                Text("${if (exposureValue >= 0) "+" else ""}${"%.1f".format(Locale.US, exposureValue)}", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 24.dp), textAlign = TextAlign.End)
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("ZOOM", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.size(width = 36.dp, height = 24.dp))
-                val zoomState = camera?.cameraInfo?.zoomState?.value
-                val minZoom = zoomState?.minZoomRatio ?: 1f
-                val deviceMaxZoom = zoomState?.maxZoomRatio ?: minZoom
-                val hasZoom = zoomState != null && deviceMaxZoom > minZoom
-                val maxZoom = if (hasZoom) deviceMaxZoom else minZoom + 0.01f
-                Slider(
-                    value = zoomValue.coerceIn(minZoom, maxZoom),
-                    onValueChange = { value -> zoomValue = value; camera?.cameraControl?.setZoomRatio(value) },
-                    valueRange = minZoom..maxZoom, enabled = camera != null && hasZoom,
-                    modifier = Modifier.weight(1f).height(32.dp)
-                )
-                Text("${"%.1f".format(Locale.US, zoomValue)}×", color = ScreenPaper, fontSize = 11.sp, modifier = Modifier.size(width = 42.dp, height = 24.dp), textAlign = TextAlign.End)
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("撮影モード", color = ScreenMuted, fontSize = 10.sp)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ModeChip("写真", !videoMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = false; logMode = false } }
-                ModeChip("動画", videoMode && !logMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = true; logMode = false } }
-                ModeChip("2秒ログ", videoMode && logMode && !dualCameraMode) { if (!recordingActive && !dualCameraMode) { videoMode = true; logMode = true } }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("RAW", color = ScreenMuted, fontSize = 10.sp)
-                ModeChip(
-                    if (rawJpegEnabled) "DNG+JPEG" else "JPEG", rawJpegEnabled,
-                    enabled = !recordingActive && !dualCameraMode && rawJpegSupported,
-                ) { rawJpegEnabled = !rawJpegEnabled }
-                if (!rawJpegSupported) Text("このカメラではRAW非対応", color = ScreenMuted, fontSize = 9.sp)
-                Text("fps目安", color = ScreenMuted, fontSize = 10.sp)
-                listOf(24, 30, 60).forEach { fps ->
-                    ModeChip(
-                        "$fps", selectedFps == fps,
-                        enabled = !recordingActive && !dualCameraMode && hardwareCapabilities.videoFps.contains(fps),
-                    ) { selectedFps = fps }
-                }
-                ModeChip(
-                    "手ブレ", stabilizationEnabled,
-                    enabled = !recordingActive && !dualCameraMode && hardwareCapabilities.videoStabilization,
-                ) { stabilizationEnabled = !stabilizationEnabled }
-                ModeChip(
-                    if (hardwareCapabilities.concurrentFrontBack) "Dual" else "Dual非対応",
-                    dualCameraMode,
-                    enabled = !recordingActive && hardwareCapabilities.concurrentFrontBack,
-                ) {
-                    if (!dualCameraMode) {
-                        videoMode = true
-                        selectedPhysicalLensId = null
-                    }
-                    dualCameraMode = !dualCameraMode
-                }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("レンズ", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 8.dp))
-                ModeChip("自動", selectedPhysicalLensId == null, onClick = { if (!recordingActive && !dualCameraMode) selectedPhysicalLensId = null })
-                hardwareCapabilities.physicalLenses.forEach { lens ->
-                    ModeChip(lens.label, selectedPhysicalLensId == lens.id, onClick = {
-                        if (!recordingActive && !dualCameraMode) selectedPhysicalLensId = lens.id
-                    })
-                }
-                if (hardwareCapabilities.physicalLenses.isEmpty()) Text("物理レンズ選択非対応", color = ScreenMuted, fontSize = 9.sp, modifier = Modifier.padding(vertical = 8.dp))
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("ルック", color = ScreenMuted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 9.dp))
-                listOf(PhotoLookPreset.NATURAL, PhotoLookPreset.FILM_35MM, PhotoLookPreset.CCD_Y2K, PhotoLookPreset.RANGEFINDER).forEach { look ->
-                    ModeChip(look.label(), selectedLook == look) { onLookSelected(look) }
-                }
-                ModeChip("VLOG編集", false) { if (!recordingActive) onOpenVlog() }
-            }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().height(78.dp).padding(bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(ScreenPanel).clickable {
-                when {
-                    latestPhoto != null -> openPhoto(context, latestPhoto)
-                    latestVideo != null -> openVideo(context, latestVideo)
-                    else -> openGallery(context)
-                }
-            }, contentAlignment = Alignment.Center) {
-                if (latestPhoto != null) AndroidView(
-                    factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
-                    update = { it.setImageURI(latestPhoto) }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
-                ) else Text(if (latestVideo != null) "▶" else "▧", color = ScreenPaper, fontSize = 22.sp)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("現像", color = ScreenPaper, fontSize = 10.sp)
-                ToolChip("開く", onClick = { onOpenEditor(latestPhoto, selectedLook) })
-            }
-            Surface(
-                modifier = Modifier.size(70.dp).clickable(enabled = camera != null && (videoMode || !captureBusy)) {
-                    if (camera == null) return@clickable
-                    if (videoMode) {
-                        if (recordingActive) {
-                            videoRecording?.stop()
-                            secondaryVideoRecording?.stop()
-                        }
-                        else if (videoCapture == null) Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
-                        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            audioGrantedForRecording = true; startRecordingRequested = true
-                        } else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        return@clickable
-                    }
-                    if (captureBusy) return@clickable
-                    captureBusy = true
-                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                        storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    } else captureRequested = true
-                }, shape = CircleShape,
-                color = if (videoMode && recordingActive) Color(0xFFE85454) else ScreenBrass,
-                border = androidx.compose.foundation.BorderStroke(4.dp, Color.White.copy(alpha = 0.82f))
+            Column(
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(112.dp).padding(8.dp)
+                    .clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.48f)).padding(vertical = 10.dp, horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (captureBusy) CircularProgressIndicator(Modifier.size(27.dp), color = ScreenInk, strokeWidth = 2.dp)
-                    else Box(Modifier.size(if (videoMode) 22.dp else 14.dp).clip(CircleShape).background(if (videoMode) Color(0xFFD93030) else ScreenInk))
-                }
+                CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive, onSelect = onSelectCaptureMode)
+                Spacer(Modifier.height(10.dp))
+                CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter, landscape = true)
+                Spacer(Modifier.height(10.dp))
+                CameraFlipButton(!recordingActive, onClick = {
+                    facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                    selectedPhysicalLensId = null
+                    manualMode = false
+                    manualFocusEnabled = false
+                }, size = 38.dp)
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("カメラ", color = ScreenPaper, fontSize = 10.sp)
-                ToolChip("⇄", onClick = {
-                    if (!recordingActive) {
+        } else {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Color.Black.copy(alpha = 0.46f)).padding(top = 6.dp, bottom = 6.dp)
+            ) {
+                CameraModeSelector(selectedCaptureMode, landscape = false, enabled = !recordingActive, onSelect = onSelectCaptureMode)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp).height(82.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CameraThumbnail(
+                        context, latestPhoto, latestVideo,
+                        onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                        landscape = false,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)
+                    Spacer(Modifier.weight(1f))
+                    CameraFlipButton(!recordingActive, onClick = {
                         facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                         selectedPhysicalLensId = null
-                    }
-                })
+                        manualMode = false
+                        manualFocusEnabled = false
+                    })
+                }
             }
+        }
+
+        if (toolsOpen) {
+            val toolsState = CameraToolsState(
+                camera = camera, hardware = hardwareCapabilities, manualMode = manualMode, isoValue = isoValue,
+                exposureTimeNs = exposureTimeNs, manualFocusEnabled = manualFocusEnabled, focusDistance = focusDistance,
+                exposureRange = exposureRange, exposureStepEv = exposureStepEv, exposureValue = exposureValue,
+                zoomValue = zoomValue, flashMode = flashMode, timerSeconds = timerSeconds, gridVisible = gridVisible,
+                levelVisible = levelVisible, rawJpegEnabled = rawJpegEnabled, rawJpegSupported = rawJpegSupported,
+                selectedFps = selectedFps, stabilizationEnabled = stabilizationEnabled, dualCameraMode = dualCameraMode,
+                selectedPhysicalLensId = selectedPhysicalLensId, selectedLook = selectedLook, recordingActive = recordingActive,
+                latestPhoto = latestPhoto,
+            )
+            val toolsActions = CameraToolsActions(
+                onManualModeChange = { manualMode = it }, onIsoChange = { isoValue = it },
+                onExposureTimeChange = { exposureTimeNs = it }, onManualFocusToggle = { manualFocusEnabled = !manualFocusEnabled },
+                onFocusDistanceChange = { focusDistance = it },
+                onExposureChange = { value -> exposureValue = value; if (!manualMode) camera?.cameraControl?.setExposureCompensationIndex((value / exposureStepEv).roundToInt()) },
+                onZoomChange = { value -> zoomValue = value; camera?.cameraControl?.setZoomRatio(value) },
+                onFlashChange = { onFlashModeChange(it) }, onTimerChange = { onTimerSecondsChange(it) },
+                onGridToggle = { onGridVisibleChange(!gridVisible) }, onLevelToggle = { levelVisible = !levelVisible },
+                onRawToggle = { rawJpegEnabled = !rawJpegEnabled }, onFpsChange = { selectedFps = it },
+                onStabilizationToggle = { stabilizationEnabled = !stabilizationEnabled },
+                onDualToggle = {
+                    if (!dualCameraMode) { videoMode = true; logMode = false; selectedPhysicalLensId = null }
+                    dualCameraMode = !dualCameraMode
+                },
+                onPhysicalLensChange = { selectedPhysicalLensId = it }, onLookChange = { onLookSelected(it) },
+                onOpenVlog = { toolsOpen = false; onOpenVlog() },
+                onOpenEditor = { toolsOpen = false; onOpenEditor(latestPhoto, selectedLook) },
+                onOpenSettings = { toolsOpen = false; onOpenSettings() },
+            )
+            CameraToolsSheet(toolsState, toolsActions) { toolsOpen = false }
         }
     }
 }

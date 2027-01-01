@@ -1,0 +1,416 @@
+package jp.mikan3nd.yohaku
+
+import android.content.Context
+import android.net.Uri
+import android.util.Range
+import android.widget.ImageView
+import androidx.camera.core.Camera
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
+
+internal enum class CameraCaptureMode { PHOTO, VIDEO, LOG }
+
+internal data class CameraToolsState(
+    val camera: Camera?,
+    val hardware: CameraHardwareCapabilities,
+    val manualMode: Boolean,
+    val isoValue: Int,
+    val exposureTimeNs: Long,
+    val manualFocusEnabled: Boolean,
+    val focusDistance: Float,
+    val exposureRange: ClosedFloatingPointRange<Float>,
+    val exposureStepEv: Float,
+    val exposureValue: Float,
+    val zoomValue: Float,
+    val flashMode: Int,
+    val timerSeconds: Int,
+    val gridVisible: Boolean,
+    val levelVisible: Boolean,
+    val rawJpegEnabled: Boolean,
+    val rawJpegSupported: Boolean,
+    val selectedFps: Int,
+    val stabilizationEnabled: Boolean,
+    val dualCameraMode: Boolean,
+    val selectedPhysicalLensId: String?,
+    val selectedLook: PhotoLookPreset,
+    val recordingActive: Boolean,
+    val latestPhoto: Uri?,
+)
+
+internal data class CameraToolsActions(
+    val onManualModeChange: (Boolean) -> Unit,
+    val onIsoChange: (Int) -> Unit,
+    val onExposureTimeChange: (Long) -> Unit,
+    val onManualFocusToggle: () -> Unit,
+    val onFocusDistanceChange: (Float) -> Unit,
+    val onExposureChange: (Float) -> Unit,
+    val onZoomChange: (Float) -> Unit,
+    val onFlashChange: (Int) -> Unit,
+    val onTimerChange: (Int) -> Unit,
+    val onGridToggle: () -> Unit,
+    val onLevelToggle: () -> Unit,
+    val onRawToggle: () -> Unit,
+    val onFpsChange: (Int) -> Unit,
+    val onStabilizationToggle: () -> Unit,
+    val onDualToggle: () -> Unit,
+    val onPhysicalLensChange: (String?) -> Unit,
+    val onLookChange: (PhotoLookPreset) -> Unit,
+    val onOpenVlog: () -> Unit,
+    val onOpenEditor: () -> Unit,
+    val onOpenSettings: () -> Unit,
+)
+
+@Composable
+internal fun CameraStatusBar(
+    manualMode: Boolean,
+    isoValue: Int,
+    exposureTimeNs: Long,
+    exposureValue: Float,
+    selectedLook: PhotoLookPreset,
+    recording: Boolean,
+    onTools: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
+            .clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.48f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(if (recording) "● REC" else "余白", color = if (recording) Color(0xFFFF5B55) else Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        StatusValue("SS", if (manualMode) formatExposureTime(exposureTimeNs) else "AUTO")
+        StatusValue("ISO", if (manualMode) isoValue.toString() else "AUTO")
+        StatusValue("EV", "${if (exposureValue >= 0f) "+" else ""}${"%.1f".format(Locale.US, exposureValue)}")
+        Spacer(Modifier.weight(1f))
+        Text(selectedLook.cameraUiLabel(), color = Color.White.copy(alpha = 0.82f), fontSize = 9.sp, maxLines = 1)
+        Surface(
+            Modifier.clip(CircleShape).clickable(onClick = onTools),
+            color = Color.White.copy(alpha = 0.14f), shape = CircleShape,
+        ) {
+            Text("☷  ツール", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Color.White, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun StatusValue(label: String, value: String) {
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.10f))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.60f), fontSize = 8.sp)
+        Text(value, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun CameraModeSelector(
+    selected: CameraCaptureMode,
+    landscape: Boolean,
+    enabled: Boolean,
+    onSelect: (CameraCaptureMode) -> Unit,
+) {
+    val modes = listOf(CameraCaptureMode.VIDEO to "ビデオ", CameraCaptureMode.PHOTO to "写真", CameraCaptureMode.LOG to "3秒動画")
+    if (landscape) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled) { onSelect(mode) } }
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled) { onSelect(mode) } }
+        }
+    }
+}
+
+@Composable
+private fun ModePill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick),
+        color = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Text(
+            label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            color = if (!enabled) Color.White.copy(alpha = 0.4f) else Color.White,
+            fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
+internal fun CameraThumbnail(
+    context: Context,
+    latestPhoto: Uri?,
+    latestVideo: Uri?,
+    onClick: () -> Unit,
+    landscape: Boolean,
+) {
+    Box(
+        Modifier.size(if (landscape) 44.dp else 50.dp).clip(RoundedCornerShape(11.dp))
+            .background(Color.White.copy(alpha = 0.18f))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = when {
+                    latestPhoto != null -> "最新の写真を開く"
+                    latestVideo != null -> "最新の動画を開く"
+                    else -> "ギャラリーを開く"
+                }
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (latestPhoto != null) {
+            AndroidView(
+                factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
+                update = { it.setImageURI(latestPhoto) },
+                modifier = Modifier.fillMaxWidth().height(if (landscape) 44.dp else 50.dp).clip(RoundedCornerShape(11.dp)),
+            )
+        } else {
+            Text(if (latestVideo != null) "▶" else "▧", color = Color.White, fontSize = 19.sp)
+        }
+    }
+}
+
+@Composable
+internal fun CameraShutterButton(videoMode: Boolean, recording: Boolean, enabled: Boolean, onClick: () -> Unit, landscape: Boolean = false) {
+    val buttonSize = if (landscape) 62.dp else 72.dp
+    Surface(
+        Modifier.size(buttonSize).semantics(mergeDescendants = true) {
+            role = Role.Button
+            contentDescription = if (videoMode) "動画録画" else "写真を撮影"
+            stateDescription = if (recording) "録画中。タップして停止" else if (videoMode) "タップして録画開始" else "タップして写真撮影"
+        }.clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.18f),
+        border = BorderStroke(4.dp, Color.White),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(if (videoMode && recording) 21.dp else if (videoMode) 20.dp else if (landscape) 48.dp else 58.dp)
+                    .clip(if (videoMode && recording) RoundedCornerShape(7.dp) else CircleShape)
+                    .background(if (videoMode) Color(0xFFE43D36) else Color.White)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CameraFlipButton(enabled: Boolean, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 44.dp) {
+    Surface(
+        Modifier.size(size).semantics(mergeDescendants = true) {
+            role = Role.Button
+            contentDescription = "前面カメラと背面カメラを切り替える"
+        }.clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        color = Color.Black.copy(alpha = 0.42f), shape = CircleShape,
+    ) {
+        Box(contentAlignment = Alignment.Center) { Text("↻", color = Color.White, fontSize = 23.sp) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CameraToolsSheet(state: CameraToolsState, actions: CameraToolsActions, onDismiss: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF191A18),
+        contentColor = Color(0xFFF5F2EA),
+        dragHandle = { Surface(Modifier.padding(top = 8.dp).size(width = 36.dp, height = 4.dp), color = Color.White.copy(alpha = 0.35f), shape = CircleShape) {} },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("撮影ツール", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text("詳細設定はここにまとめています", color = Color.White.copy(alpha = 0.60f), fontSize = 10.sp)
+                }
+                ToolPill("閉じる", onClick = onDismiss)
+            }
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+
+            ToolSection("露出・フォーカス") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToolPill("Auto", !state.manualMode) { actions.onManualModeChange(false) }
+                    ToolPill("Manual", state.manualMode, state.hardware.manualExposure && !state.recordingActive && !state.dualCameraMode) { actions.onManualModeChange(true) }
+                    Text(if (state.dualCameraMode) "Dual中は手動操作停止" else if (state.hardware.manualExposure) "ISO / SS" else "Camera2手動露出非対応", color = MutedText, fontSize = 9.sp)
+                }
+                val isoRange = state.hardware.isoRange ?: Range(50, 3200)
+                SliderRow("ISO", state.isoValue.toFloat().coerceIn(isoRange.lower.toFloat(), isoRange.upper.toFloat()), isoRange.lower.toFloat()..isoRange.upper.toFloat(), state.camera != null && state.manualMode && state.hardware.manualExposure && !state.recordingActive && !state.dualCameraMode, state.isoValue.toString()) { actions.onIsoChange(it.roundToInt()) }
+                val shutterRange = state.hardware.exposureTimeRangeNs ?: Range(100_000L, 1_000_000_000L)
+                val safeShutterUpper = shutterRange.upper.coerceAtLeast(shutterRange.lower + 1L)
+                val shutterFraction = ((ln(state.exposureTimeNs.coerceIn(shutterRange.lower, safeShutterUpper).toDouble()) - ln(shutterRange.lower.toDouble())) / (ln(safeShutterUpper.toDouble()) - ln(shutterRange.lower.toDouble())).coerceAtLeast(0.0001)).toFloat().coerceIn(0f, 1f)
+                SliderRow("SS", shutterFraction, 0f..1f, state.camera != null && state.manualMode && state.hardware.manualExposure && !state.recordingActive && !state.dualCameraMode, formatExposureTime(state.exposureTimeNs)) { fraction ->
+                    actions.onExposureTimeChange(exp(ln(shutterRange.lower.toDouble()) + fraction * (ln(safeShutterUpper.toDouble()) - ln(shutterRange.lower.toDouble()))).toLong())
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolPill(if (state.manualFocusEnabled) "MF" else "AF", state.manualFocusEnabled, state.manualMode && state.hardware.manualFocus && !state.recordingActive && !state.dualCameraMode, actions.onManualFocusToggle)
+                    Slider(
+                        value = state.focusDistance.coerceIn(0f, state.hardware.minimumFocusDistance.coerceAtLeast(0.01f)),
+                        onValueChange = actions.onFocusDistanceChange, valueRange = 0f..state.hardware.minimumFocusDistance.coerceAtLeast(0.01f),
+                        enabled = state.camera != null && state.manualMode && state.manualFocusEnabled && state.hardware.manualFocus && !state.recordingActive && !state.dualCameraMode,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (state.hardware.manualFocus) "${"%.1f".format(Locale.US, state.focusDistance)}D" else "MF非対応", color = MutedText, fontSize = 9.sp)
+                }
+            }
+
+            ToolSection("明るさ・ズーム") {
+                SliderRow("EV", state.exposureValue.coerceIn(state.exposureRange.start, state.exposureRange.endInclusive), state.exposureRange, state.camera != null && !state.manualMode && !state.recordingActive && !state.dualCameraMode, "${if (state.exposureValue >= 0f) "+" else ""}${"%.1f".format(Locale.US, state.exposureValue)}") { actions.onExposureChange(it) }
+                val zoom = state.camera?.cameraInfo?.zoomState?.value
+                val minZoom = zoom?.minZoomRatio ?: 1f
+                val maxZoom = (zoom?.maxZoomRatio ?: minZoom).coerceAtLeast(minZoom + 0.01f)
+                SliderRow("ZOOM", state.zoomValue.coerceIn(minZoom, maxZoom), minZoom..maxZoom, zoom != null && maxZoom > minZoom + 0.01f, "${"%.1f".format(Locale.US, state.zoomValue)}×") { actions.onZoomChange(it) }
+            }
+
+            ToolSection("撮影補助") {
+                ToolChipRow("フラッシュ", listOf(0 to "自動", 1 to "常時", 2 to "切", 3 to "ライト"), state.flashMode, !state.recordingActive, actions.onFlashChange)
+                ToolChipRow("セルフタイマー", listOf(0 to "オフ", 3 to "3秒", 10 to "10秒"), state.timerSeconds, !state.recordingActive, actions.onTimerChange)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ToolPill(if (state.gridVisible) "グリッド ON" else "グリッド OFF", state.gridVisible, onClick = actions.onGridToggle)
+                    ToolPill(if (state.levelVisible) "水平器 ON" else "水平器 OFF", state.levelVisible, onClick = actions.onLevelToggle)
+                }
+            }
+
+            ToolSection("レンズ・動画") {
+                ToolChipRow("物理レンズ", listOf(null to "自動") + state.hardware.physicalLenses.map { it.id to it.label }, state.selectedPhysicalLensId, !state.recordingActive && !state.dualCameraMode, actions.onPhysicalLensChange)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ToolPill(if (state.rawJpegEnabled) "RAW + JPEG" else "JPEG", state.rawJpegEnabled, !state.recordingActive && !state.dualCameraMode && state.rawJpegSupported, actions.onRawToggle)
+                    Text(if (state.rawJpegSupported) "対応カメラのみ" else "RAW非対応", color = MutedText, fontSize = 9.sp)
+                }
+                ToolChipRow("fps目安", listOf(24, 30, 60).map { it to "$it" }, state.selectedFps, !state.recordingActive && !state.dualCameraMode && state.hardware.videoFps.isNotEmpty(), actions.onFpsChange, state.hardware.videoFps)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ToolPill(if (state.stabilizationEnabled) "手ブレ補正 ON" else "手ブレ補正 OFF", state.stabilizationEnabled, !state.recordingActive && !state.dualCameraMode && state.hardware.videoStabilization, actions.onStabilizationToggle)
+                    ToolPill(if (state.hardware.concurrentFrontBack) "前後Dual" else "Dual非対応", state.dualCameraMode, !state.recordingActive && state.hardware.concurrentFrontBack, actions.onDualToggle)
+                }
+                if (state.dualCameraMode) Text("前後カメラを別々のMP4で保存します（合成はしません）。録画・fps・画質は端末依存です。", color = MutedText, fontSize = 9.sp)
+                Text("fps・Dual・RAWの利用可否は端末とレンズに依存します。", color = MutedText, fontSize = 9.sp)
+            }
+
+            ToolSection("ルック") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(PhotoLookPreset.NATURAL, PhotoLookPreset.FILM_35MM, PhotoLookPreset.CCD_Y2K, PhotoLookPreset.RANGEFINDER).forEach { look ->
+                        ToolPill(look.cameraUiLabel(), state.selectedLook == look, onClick = { actions.onLookChange(look) })
+                    }
+                }
+            }
+
+            ToolSection("その他") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolPill("VLOG編集", enabled = !state.recordingActive, onClick = actions.onOpenVlog)
+                    ToolPill("写真を現像", enabled = !state.recordingActive, onClick = actions.onOpenEditor)
+                    ToolPill("詳細設定", enabled = !state.recordingActive, onClick = actions.onOpenSettings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolSection(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(title, color = BrassText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        content()
+    }
+}
+
+@Composable
+private fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, enabled: Boolean, valueLabel: String, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, color = MutedText, fontSize = 10.sp, modifier = Modifier.width(42.dp))
+        Slider(value = value, onValueChange = onChange, valueRange = range, enabled = enabled, modifier = Modifier.weight(1f))
+        Text(valueLabel, color = Color.White, fontSize = 10.sp, modifier = Modifier.width(54.dp), textAlign = TextAlign.End, maxLines = 1)
+    }
+}
+
+@Composable
+private fun <T> ToolChipRow(title: String, values: List<Pair<T, String>>, selected: T, enabled: Boolean, onSelected: (T) -> Unit, allowed: List<T>? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(title, color = MutedText, fontSize = 10.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            values.forEach { (value, label) -> ToolPill(label, selected == value, enabled && (allowed == null || value in allowed)) { onSelected(value) } }
+        }
+    }
+}
+
+@Composable
+private fun ToolPill(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    Surface(
+        Modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick),
+        color = if (selected && enabled) BrassText.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.09f),
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Text(
+            label, Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            color = if (!enabled) Color.White.copy(alpha = 0.35f) else if (selected) Color(0xFF151512) else Color.White,
+            fontSize = 10.sp, maxLines = 1,
+        )
+    }
+}
+
+private fun formatExposureTime(nanoseconds: Long): String {
+    val seconds = nanoseconds / 1_000_000_000.0
+    return if (seconds >= 1.0) "%.1fs".format(Locale.US, seconds) else "1/${(1.0 / seconds).roundToInt().coerceAtLeast(1)}s"
+}
+
+private val BrassText = Color(0xFFDDBB80)
+private val MutedText = Color(0xFFAAA69D)
+
+private fun PhotoLookPreset.cameraUiLabel(): String = when (this) {
+    PhotoLookPreset.NATURAL -> "ナチュラル"
+    PhotoLookPreset.FILM_35MM -> "35mmフィルム"
+    PhotoLookPreset.CCD_Y2K -> "CCD Y2K"
+    PhotoLookPreset.RANGEFINDER -> "レンジファインダー"
+}
