@@ -158,7 +158,7 @@ internal fun CameraModeSelector(
     val modes = listOf(CameraCaptureMode.VIDEO to "ビデオ", CameraCaptureMode.PHOTO to "写真", CameraCaptureMode.LOG to "3秒動画")
     if (landscape) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled) { onSelect(mode) } }
+            modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled, vertical = true) { onSelect(mode) } }
         }
     } else {
         Row(
@@ -172,16 +172,30 @@ internal fun CameraModeSelector(
 }
 
 @Composable
-private fun ModePill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ModePill(label: String, selected: Boolean, enabled: Boolean, vertical: Boolean = false, onClick: () -> Unit) {
+    val displayedLabel = if (vertical) label.map(Char::toString).joinToString("\n") else label
+    val pillShape = if (vertical) CircleShape else RoundedCornerShape(18.dp)
     Surface(
-        Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick),
+        Modifier.then(if (vertical) Modifier.size(44.dp) else Modifier.padding(horizontal = 3.dp))
+            .clip(pillShape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = label
+                stateDescription = if (selected) "選択中" else "未選択"
+            }
+            .clickable(enabled = enabled, onClick = onClick),
         color = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
-        shape = RoundedCornerShape(18.dp),
+        shape = pillShape,
     ) {
         Text(
-            label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            displayedLabel,
+            Modifier.padding(horizontal = if (vertical) 0.dp else 12.dp, vertical = if (vertical) 0.dp else 8.dp),
             color = if (!enabled) Color.White.copy(alpha = 0.4f) else Color.White,
-            fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = if (vertical) 9.sp else 11.sp,
+            lineHeight = if (vertical) 10.sp else 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            maxLines = if (vertical) 4 else 1,
         )
     }
 }
@@ -192,10 +206,9 @@ internal fun CameraThumbnail(
     latestPhoto: Uri?,
     latestVideo: Uri?,
     onClick: () -> Unit,
-    landscape: Boolean,
 ) {
     Box(
-        Modifier.size(if (landscape) 44.dp else 50.dp).clip(RoundedCornerShape(11.dp))
+        Modifier.size(50.dp).clip(CircleShape)
             .background(Color.White.copy(alpha = 0.18f))
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -212,7 +225,7 @@ internal fun CameraThumbnail(
             AndroidView(
                 factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
                 update = { it.setImageURI(latestPhoto) },
-                modifier = Modifier.fillMaxWidth().height(if (landscape) 44.dp else 50.dp).clip(RoundedCornerShape(11.dp)),
+                modifier = Modifier.size(50.dp).clip(CircleShape),
             )
         } else {
             Text(if (latestVideo != null) "▶" else "▧", color = Color.White, fontSize = 19.sp)
@@ -221,8 +234,8 @@ internal fun CameraThumbnail(
 }
 
 @Composable
-internal fun CameraShutterButton(videoMode: Boolean, recording: Boolean, enabled: Boolean, onClick: () -> Unit, landscape: Boolean = false) {
-    val buttonSize = if (landscape) 62.dp else 72.dp
+internal fun CameraShutterButton(videoMode: Boolean, recording: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val buttonSize = 72.dp
     Surface(
         Modifier.size(buttonSize).semantics(mergeDescendants = true) {
             role = Role.Button
@@ -235,7 +248,7 @@ internal fun CameraShutterButton(videoMode: Boolean, recording: Boolean, enabled
     ) {
         Box(contentAlignment = Alignment.Center) {
             Box(
-                Modifier.size(if (videoMode && recording) 21.dp else if (videoMode) 20.dp else if (landscape) 48.dp else 58.dp)
+                Modifier.size(if (videoMode && recording) 21.dp else if (videoMode) 20.dp else 58.dp)
                     .clip(if (videoMode && recording) RoundedCornerShape(7.dp) else CircleShape)
                     .background(if (videoMode) Color(0xFFE43D36) else Color.White)
             )

@@ -836,7 +836,6 @@ private fun CameraHome(
                 CameraThumbnail(
                     context, latestPhoto, latestVideo,
                     onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
-                    landscape = true,
                 )
             }
             Column(
@@ -847,14 +846,14 @@ private fun CameraHome(
             ) {
                 CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive, onSelect = onSelectCaptureMode)
                 Spacer(Modifier.height(10.dp))
-                CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter, landscape = true)
+                CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)
                 Spacer(Modifier.height(10.dp))
                 CameraFlipButton(!recordingActive, onClick = {
                     facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                     selectedPhysicalLensId = null
                     manualMode = false
                     manualFocusEnabled = false
-                }, size = 38.dp)
+                })
             }
         } else {
             Column(
@@ -870,7 +869,6 @@ private fun CameraHome(
                     CameraThumbnail(
                         context, latestPhoto, latestVideo,
                         onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
-                        landscape = false,
                     )
                     Spacer(Modifier.weight(1f))
                     CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)
