@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +84,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -101,7 +104,10 @@ private data class VlogClip(
     val durationMs: Long,
     val audioSignature: String? = null,
     val trimStartMs: Long = 0,
-    val trimEndMs: Long = durationMs
+    val trimEndMs: Long = durationMs,
+    val capturedAtMillis: Long = System.currentTimeMillis(),
+    val caption: String = "",
+    val privateLogId: String? = null,
 )
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
@@ -110,13 +116,34 @@ fun VlogEditorScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var clips by remember { mutableStateOf(emptyList<VlogClip>()) }
+    var selectedDayMillis by remember { mutableStateOf(startOfLocalDay(System.currentTimeMillis())) }
     var title by remember { mutableStateOf("今日の記録") }
     var dateLine by remember { mutableStateOf(java.text.SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(java.util.Date())) }
     var busy by remember { mutableStateOf(false) }
     var cancelRequested by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableStateOf(0) }
-    var status by remember { mutableStateOf("2秒のsetlogクリップや既存動画を追加してください") }
+    var status by remember { mutableStateOf("撮影した2秒VLOGを読み込んでいます…") }
     var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
+
+    LaunchedEffect(context, selectedDayMillis) {
+        val saved = withContext(Dispatchers.IO) {
+            SetlogClipRepository.list(context).filter { sameLocalDay(it.capturedAtMillis, selectedDayMillis) }
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            saved.mapNotNull { entry ->
+                readClipInfo(context, Uri.fromFile(entry.file), entry.capturedAtMillis, entry.message, entry.id)
+            }
+        }
+        clips = loaded
+        dateLine = java.text.SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(Date(selectedDayMillis))
+        status = if (loaded.isEmpty()) "2秒VLOGを撮影すると、ここに時刻順で追加されます" else "${loaded.size}本の2秒VLOGを時刻順に読み込みました。書き出しから外すこともできます"
+    }
+
+    LaunchedEffect(clips) {
+        kotlinx.coroutines.delay(300)
+        val messages = clips.mapNotNull { clip -> clip.privateLogId?.let { it to clip.caption } }.toMap()
+        if (messages.isNotEmpty()) withContext(Dispatchers.IO) { SetlogClipRepository.updateMessages(context, messages) }
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia()
@@ -131,7 +158,7 @@ fun VlogEditorScreen(onBack: () -> Unit) {
                     val loaded = withContext(Dispatchers.IO) {
                         newUris.mapNotNull { uri -> readClipInfo(context, uri) }
                     }
-                    clips = clips + loaded
+                    clips = (clips + loaded).sortedBy { it.capturedAtMillis }
                     status = if (loaded.isEmpty()) "選択した動画を読み込めませんでした" else "${loaded.size}本の動画を追加しました。順番と範囲を調整できます"
                     busy = false
                 }
@@ -167,6 +194,9 @@ fun VlogEditorScreen(onBack: () -> Unit) {
                     error("空き容量が不足しています。動画の長さを減らすか、空き容量を確保してください")
                 }
                 tempFile = File(context.cacheDir, "vlog-${System.currentTimeMillis()}.mp4")
+                withContext(Dispatchers.IO) {
+                    SetlogClipRepository.updateMessages(context, clips.mapNotNull { clip -> clip.privateLogId?.let { it to clip.caption } }.toMap())
+                }
                 val composition = withContext(Dispatchers.IO) {
                     createComposition(clips, title, dateLine)
                 }
@@ -208,7 +238,7 @@ fun VlogEditorScreen(onBack: () -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text("VLOG / setlog", color = VlogPaper, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                Text("縦型ムービー編集", color = VlogMuted, fontSize = 12.sp)
+                Text("2秒をためて、時刻順に1日のVLOGへ", color = VlogMuted, fontSize = 12.sp)
             }
             TextButton(
                 enabled = !busy || activeTransformer != null,
@@ -243,10 +273,25 @@ fun VlogEditorScreen(onBack: () -> Unit) {
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text("動画クリップ (${clips.size})", color = VlogPaper, fontWeight = FontWeight.Medium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { selectedDayMillis = shiftLocalDay(selectedDayMillis, -1) }, enabled = !busy) {
+                    Text("‹ 前の日", color = VlogBrass)
+                }
+                Text(java.text.SimpleDateFormat("yyyy年M月d日", Locale.getDefault()).format(Date(selectedDayMillis)), color = VlogPaper, fontWeight = FontWeight.Medium)
+                TextButton(
+                    onClick = { selectedDayMillis = shiftLocalDay(selectedDayMillis, 1) },
+                    enabled = !busy && !sameLocalDay(selectedDayMillis, System.currentTimeMillis()),
+                ) { Text("次の日 ›", color = VlogBrass) }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("この日のクリップ (${clips.size})", color = VlogPaper, fontWeight = FontWeight.Medium)
+                TextButton(onClick = { clips = clips.sortedBy { it.capturedAtMillis } }, enabled = !busy && clips.size > 1) {
+                    Text("時刻順", color = VlogBrass)
+                }
+            }
             if (clips.isEmpty()) {
                 Surface(color = VlogPanel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text("撮影画面で作成した約2秒のsetlogや、端末内の動画を複数選択できます。元動画は変更されません。", color = VlogMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(16.dp))
+                    Text("撮影画面の「2秒VLOG」モードで、残したい瞬間に撮影してください。素材はこのアプリ内だけに保存され、ギャラリーには表示されません。", color = VlogMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(16.dp))
                 }
             }
             clips.forEachIndexed { index, clip ->
@@ -262,6 +307,7 @@ fun VlogEditorScreen(onBack: () -> Unit) {
                         }
                     },
                     onRemove = { clips = clips.filterIndexed { i, _ -> i != index } },
+                    onCaptionChange = { value -> clips = clips.toMutableList().also { it[index] = clip.copy(caption = value.take(80)) } },
                     onTrimStart = { value ->
                         val end = clip.trimEndMs
                         clips = clips.toMutableList().also { it[index] = clip.copy(trimStartMs = value.coerceAtMost(end - 250)) }
@@ -325,6 +371,7 @@ private fun ClipEditorCard(
     editable: Boolean,
     onMove: (Int) -> Unit,
     onRemove: () -> Unit,
+    onCaptionChange: (String) -> Unit,
     onTrimStart: (Long) -> Unit,
     onTrimEnd: (Long) -> Unit
 ) {
@@ -334,9 +381,17 @@ private fun ClipEditorCard(
                 Text("${index + 1}. ${clip.displayName}", color = VlogPaper, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(enabled = editable, onClick = { onMove(-1) }) { Text("↑", color = VlogBrass) }
                 TextButton(enabled = editable, onClick = { onMove(1) }) { Text("↓", color = VlogBrass) }
-                TextButton(enabled = editable, onClick = onRemove) { Text("削除", color = Color(0xFFE5A19A)) }
+                TextButton(enabled = editable, onClick = onRemove) { Text("書出しから外す", color = Color(0xFFE5A19A)) }
             }
-            Text("長さ ${formatMs(clip.durationMs)}　使用 ${formatMs(clip.trimStartMs)}–${formatMs(clip.trimEndMs)}", color = VlogMuted, fontSize = 11.sp)
+            Text("${formatCaptureTime(clip.capturedAtMillis)} 撮影 · 長さ ${formatMs(clip.durationMs)} · 使用 ${formatMs(clip.trimStartMs)}–${formatMs(clip.trimEndMs)}", color = VlogMuted, fontSize = 11.sp)
+            OutlinedTextField(
+                value = clip.caption,
+                onValueChange = onCaptionChange,
+                label = { Text("ひとこと（80文字まで）") },
+                singleLine = true,
+                enabled = editable,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Text("開始", color = VlogMuted, fontSize = 11.sp)
             Slider(
                 value = clip.trimStartMs.toFloat(),
@@ -355,14 +410,22 @@ private fun ClipEditorCard(
     }
 }
 
-private fun readClipInfo(context: Context, uri: Uri): VlogClip? {
+private fun readClipInfo(
+    context: Context,
+    uri: Uri,
+    capturedAtMillis: Long = System.currentTimeMillis(),
+    caption: String = "",
+    privateLogId: String? = null,
+): VlogClip? {
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(context, uri)
         val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(1) ?: return null
-        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        } ?: "動画 ${uri.lastPathSegment ?: "clip"}"
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull() ?: "動画 ${uri.lastPathSegment ?: "clip"}"
         val extractor = MediaExtractor()
         val audioSignature = try {
             extractor.setDataSource(context, uri, null)
@@ -379,7 +442,15 @@ private fun readClipInfo(context: Context, uri: Uri): VlogClip? {
         } finally {
             runCatching { extractor.release() }
         }
-        VlogClip(uri, name, duration, audioSignature)
+        VlogClip(
+            uri = uri,
+            displayName = name,
+            durationMs = duration,
+            audioSignature = audioSignature,
+            capturedAtMillis = capturedAtMillis,
+            caption = caption,
+            privateLogId = privateLogId,
+        )
     } catch (_: Exception) {
         null
     } finally {
@@ -399,7 +470,7 @@ private fun createComposition(clips: List<VlogClip>, title: String, dateLine: St
                     .build()
             )
             .build()
-        val bitmap = makeOverlayBitmap(title, dateLine)
+        val bitmap = makeOverlayBitmap(title, dateLine, formatCaptureTime(clip.capturedAtMillis), clip.caption)
         val overlay = OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(bitmap)))
         val effects = Effects(
             emptyList(),
@@ -411,11 +482,12 @@ private fun createComposition(clips: List<VlogClip>, title: String, dateLine: St
     return Composition.Builder(sequence).build()
 }
 
-private fun makeOverlayBitmap(title: String, dateLine: String): Bitmap {
+private fun makeOverlayBitmap(title: String, dateLine: String, capturedAt: String, caption: String): Bitmap {
     val bitmap = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(150, 16, 17, 15) }
     canvas.drawRoundRect(RectF(0f, 0f, 720f, 180f), 0f, 0f, backgroundPaint)
+    canvas.drawRect(RectF(0f, 1080f, 720f, 1280f), backgroundPaint)
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.rgb(243, 240, 232)
         textSize = 46f
@@ -426,8 +498,15 @@ private fun makeOverlayBitmap(title: String, dateLine: String): Bitmap {
         textSize = 27f
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
+    val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(243, 240, 232)
+        textSize = 34f
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    }
     canvas.drawText(ellipsize(title.ifBlank { "VLOG" }, titlePaint, 650f), 34f, 72f, titlePaint)
     canvas.drawText(ellipsize(dateLine.ifBlank { " " }, datePaint, 650f), 34f, 126f, datePaint)
+    canvas.drawText(capturedAt, 34f, 1148f, datePaint)
+    if (caption.isNotBlank()) canvas.drawText(ellipsize(caption, captionPaint, 650f), 34f, 1212f, captionPaint)
     return bitmap
 }
 
@@ -525,3 +604,22 @@ private fun formatMs(ms: Long): String {
     val safe = ms.coerceAtLeast(0)
     return "%d:%02d.%01d".format(Locale.getDefault(), safe / 60_000, (safe / 1_000) % 60, (safe % 1_000) / 100)
 }
+
+private fun formatCaptureTime(millis: Long): String =
+    java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+
+private fun startOfLocalDay(millis: Long): Long = Calendar.getInstance().apply {
+    timeInMillis = millis
+    set(Calendar.HOUR_OF_DAY, 0)
+    set(Calendar.MINUTE, 0)
+    set(Calendar.SECOND, 0)
+    set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun shiftLocalDay(millis: Long, amount: Int): Long = Calendar.getInstance().apply {
+    timeInMillis = millis
+    add(Calendar.DAY_OF_MONTH, amount)
+}.timeInMillis
+
+private fun sameLocalDay(first: Long, second: Long): Boolean =
+    startOfLocalDay(first) == startOfLocalDay(second)

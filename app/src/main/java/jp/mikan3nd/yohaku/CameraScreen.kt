@@ -35,6 +35,7 @@ import androidx.camera.core.Preview
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -109,7 +110,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -224,6 +227,7 @@ private fun CameraHome(
     var stabilizationEnabled by remember { mutableStateOf(false) }
     var hardwareCapabilities by remember { mutableStateOf(CameraHardwareCapabilities()) }
     var logMode by remember { mutableStateOf(false) }
+    var setlogClipCount by remember { mutableIntStateOf(0) }
     var recordingActive by remember { mutableStateOf(false) }
     var dualFilesRemaining by remember { mutableIntStateOf(0) }
     var audioGrantedForRecording by remember { mutableStateOf(false) }
@@ -264,6 +268,10 @@ private fun CameraHome(
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    LaunchedEffect(context) {
+        setlogClipCount = withContext(Dispatchers.IO) { SetlogClipRepository.list(context).size }
     }
 
     val secondaryPreviewView = remember(context) {
@@ -643,6 +651,60 @@ private fun CameraHome(
             Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_LONG).show()
             return@LaunchedEffect
         }
+        if (logMode) {
+            val capturedAtMillis = System.currentTimeMillis()
+            val privateClip = runCatching { SetlogClipRepository.newClipFile(context, capturedAtMillis) }.getOrElse { error ->
+                recordingActive = false
+                Toast.makeText(context, "2秒VLOGの保存先を準備できません: ${error.message ?: "保存領域エラー"}", Toast.LENGTH_LONG).show()
+                return@LaunchedEffect
+            }
+            try {
+                var pending = capture.output.prepareRecording(
+                    context,
+                    FileOutputOptions.Builder(privateClip).build(),
+                )
+                val canRecordAudio = audioGrantedForRecording &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (canRecordAudio) pending = pending.withAudioEnabled()
+                videoRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    when (event) {
+                        is VideoRecordEvent.Start -> recordingActive = true
+                        is VideoRecordEvent.Finalize -> {
+                            recordingActive = false
+                            videoRecording = null
+                            if (!event.hasError() && privateClip.isFile && privateClip.length() > 0L) {
+                                scope.launch {
+                                    val saved = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            SetlogClipRepository.save(context, privateClip, capturedAtMillis)
+                                            SetlogClipRepository.list(context).size
+                                        }
+                                    }
+                                    if (saved.isSuccess) {
+                                        setlogClipCount = saved.getOrThrow()
+                                        latestVideo = null
+                                        latestPhoto = null
+                                        Toast.makeText(context, "2秒VLOGをアプリ内に保存しました（${setlogClipCount}本）", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        privateClip.delete()
+                                        Toast.makeText(context, "2秒VLOGを記録できませんでした: ${saved.exceptionOrNull()?.message ?: "保存エラー"}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            } else {
+                                privateClip.delete()
+                                Toast.makeText(context, "2秒VLOGを保存できませんでした: ${event.cause?.message ?: event.error}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                privateClip.delete()
+                recordingActive = false
+                videoRecording = null
+                Toast.makeText(context, "2秒VLOGを開始できませんでした: ${error.message ?: "録画エラー"}", Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "Yohaku_$timestamp.mp4")
@@ -690,7 +752,7 @@ private fun CameraHome(
 
     LaunchedEffect(recordingActive, logMode) {
         if (recordingActive && logMode) {
-            delay(3_000)
+            delay(2_000)
             videoRecording?.stop()
             secondaryVideoRecording?.stop()
         }
@@ -835,7 +897,8 @@ private fun CameraHome(
             Box(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
                 CameraThumbnail(
                     context, latestPhoto, latestVideo,
-                    onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                    onClick = { if (logMode) onOpenVlog() else if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                    placeholderLabel = if (logMode) "2秒\n$setlogClipCount" else null,
                 )
             }
             Column(
@@ -868,7 +931,8 @@ private fun CameraHome(
                 ) {
                     CameraThumbnail(
                         context, latestPhoto, latestVideo,
-                        onClick = { if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                        onClick = { if (logMode) onOpenVlog() else if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                        placeholderLabel = if (logMode) "2秒\n$setlogClipCount" else null,
                     )
                     Spacer(Modifier.weight(1f))
                     CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)

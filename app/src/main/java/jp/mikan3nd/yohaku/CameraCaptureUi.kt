@@ -155,7 +155,7 @@ internal fun CameraModeSelector(
     enabled: Boolean,
     onSelect: (CameraCaptureMode) -> Unit,
 ) {
-    val modes = listOf(CameraCaptureMode.VIDEO to "ビデオ", CameraCaptureMode.PHOTO to "写真", CameraCaptureMode.LOG to "3秒動画")
+    val modes = listOf(CameraCaptureMode.VIDEO to "ビデオ", CameraCaptureMode.PHOTO to "写真", CameraCaptureMode.LOG to "2秒VLOG")
     if (landscape) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled, vertical = true) { onSelect(mode) } }
@@ -206,6 +206,7 @@ internal fun CameraThumbnail(
     latestPhoto: Uri?,
     latestVideo: Uri?,
     onClick: () -> Unit,
+    placeholderLabel: String? = null,
 ) {
     Box(
         Modifier.size(50.dp).clip(CircleShape)
@@ -215,6 +216,7 @@ internal fun CameraThumbnail(
                 contentDescription = when {
                     latestPhoto != null -> "最新の写真を開く"
                     latestVideo != null -> "最新の動画を開く"
+                    placeholderLabel != null -> "2秒VLOG編集を開く"
                     else -> "ギャラリーを開く"
                 }
             }
@@ -228,7 +230,7 @@ internal fun CameraThumbnail(
                 modifier = Modifier.size(50.dp).clip(CircleShape),
             )
         } else {
-            Text(if (latestVideo != null) "▶" else "▧", color = Color.White, fontSize = 19.sp)
+            Text(placeholderLabel ?: if (latestVideo != null) "▶" else "▧", color = Color.White, fontSize = if (placeholderLabel != null) 9.sp else 19.sp, textAlign = TextAlign.Center, lineHeight = 11.sp)
         }
     }
 }
