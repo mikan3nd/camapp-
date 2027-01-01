@@ -13,33 +13,50 @@ enum class WatermarkPosition { BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT }
 /** Built-in looks; RANGEFINDER is an original homage and does not use third-party marks. */
 enum class PhotoLookPreset(val title: String, val shortLabel: String) {
     NATURAL("ナチュラル", "STD"),
-    FILM_35MM("35mmフィルム", "FILM"),
-    CCD_Y2K("CCD / Y2K", "CCD"),
+    FILM_35MM("写ルンです・フィルム風", "FILM"),
+    CCD_Y2K("平成レトロ・CCD", "CCD"),
+    SOFT_KOREAN("淡色・韓国カフェ風", "CAFE"),
+    CINEMATIC("シネマティック", "CINE"),
+    DREAMY("夢かわ・ソフトフォーカス", "DREAM"),
+    VHS("VHS・ビデオテープ風", "VHS"),
     RANGEFINDER("レンジファインダー", "RF");
 
     fun createRecipe(): PhotoRecipe = PhotoRecipe(
         name = title,
         lookPreset = this,
+        exposureStops = if (this == SOFT_KOREAN) 0.55f else 0f,
         grainAmount = when (this) {
-            FILM_35MM -> 0.52f
-            CCD_Y2K -> 0.34f
+            FILM_35MM -> 0.64f
+            CCD_Y2K -> 0.38f
             RANGEFINDER -> 0.22f
+            SOFT_KOREAN -> 0.04f
+            CINEMATIC -> 0.14f
+            DREAMY -> 0.08f
+            VHS -> 0.28f
             NATURAL -> 0f
         },
         vignetteAmount = when (this) {
             FILM_35MM -> 0.46f
             CCD_Y2K -> 0.28f
             RANGEFINDER -> 0.34f
+            SOFT_KOREAN -> 0.02f
+            CINEMATIC -> 0.28f
+            DREAMY -> 0.08f
+            VHS -> 0.12f
             NATURAL -> 0f
         },
         halationAmount = when (this) {
             FILM_35MM -> 0.58f
             CCD_Y2K -> 0.34f
             RANGEFINDER -> 0.42f
+            SOFT_KOREAN -> 0.12f
+            CINEMATIC -> 0.24f
+            DREAMY -> 0.72f
+            VHS -> 0.08f
             NATURAL -> 0f
         },
         watermark = if (this == RANGEFINDER) WatermarkStyle.RANGEFINDER else WatermarkStyle.NONE,
-        dateStampEnabled = this == CCD_Y2K,
+        dateStampEnabled = this == CCD_Y2K || this == VHS,
     )
 }
 

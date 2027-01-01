@@ -1059,8 +1059,12 @@ private fun nextTimer(seconds: Int): Int = when (seconds) { 0 -> 3; 3 -> 10; els
 
 private fun PhotoLookPreset.label(): String = when (this) {
     PhotoLookPreset.NATURAL -> "ナチュラル"
-    PhotoLookPreset.FILM_35MM -> "35mmフィルム"
-    PhotoLookPreset.CCD_Y2K -> "CCD Y2K"
+    PhotoLookPreset.FILM_35MM -> "写ルンです風"
+    PhotoLookPreset.CCD_Y2K -> "平成CCD"
+    PhotoLookPreset.SOFT_KOREAN -> "淡色カフェ"
+    PhotoLookPreset.CINEMATIC -> "シネマ"
+    PhotoLookPreset.DREAMY -> "夢かわ"
+    PhotoLookPreset.VHS -> "VHS"
     PhotoLookPreset.RANGEFINDER -> "レンジファインダー"
 }
 

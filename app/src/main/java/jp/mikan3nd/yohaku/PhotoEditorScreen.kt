@@ -315,7 +315,9 @@ fun PhotoEditorScreen(initialPhoto: Uri?, initialLook: PhotoLookPreset = PhotoLo
                 EditorSlider("粒子", recipe.grainAmount, 0f..1f, "${(recipe.grainAmount * 100).toInt()}%") { recipe = recipe.copy(grainAmount = it) }
                 EditorSlider("周辺光量", recipe.vignetteAmount, 0f..1f, "${(recipe.vignetteAmount * 100).toInt()}%") { recipe = recipe.copy(vignetteAmount = it) }
                 EditorSlider("ハレーション", recipe.halationAmount, 0f..1f, "${(recipe.halationAmount * 100).toInt()}%") { recipe = recipe.copy(halationAmount = it) }
-                if (recipe.lookPreset == PhotoLookPreset.CCD_Y2K) SettingSwitch("CCD日付スタンプ", "右下に橙色で焼き込み", recipe.dateStampEnabled) { recipe = recipe.copy(dateStampEnabled = it) }
+                if (recipe.lookPreset == PhotoLookPreset.CCD_Y2K || recipe.lookPreset == PhotoLookPreset.VHS) {
+                    SettingSwitch("レトロ日付スタンプ", "右下に橙色で焼き込み", recipe.dateStampEnabled) { recipe = recipe.copy(dateStampEnabled = it) }
+                }
             }
 
             CollapsibleHeader("ウォーターマーク", showWatermark) { showWatermark = !showWatermark }

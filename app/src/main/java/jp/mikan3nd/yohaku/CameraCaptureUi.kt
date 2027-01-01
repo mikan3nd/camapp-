@@ -356,7 +356,7 @@ internal fun CameraToolsSheet(state: CameraToolsState, actions: CameraToolsActio
 
             ToolSection("ルック") {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(PhotoLookPreset.NATURAL, PhotoLookPreset.FILM_35MM, PhotoLookPreset.CCD_Y2K, PhotoLookPreset.RANGEFINDER).forEach { look ->
+                    PhotoLookPreset.entries.forEach { look ->
                         ToolPill(look.cameraUiLabel(), state.selectedLook == look, onClick = { actions.onLookChange(look) })
                     }
                 }
@@ -425,7 +425,11 @@ private val MutedText = Color(0xFFAAA69D)
 
 private fun PhotoLookPreset.cameraUiLabel(): String = when (this) {
     PhotoLookPreset.NATURAL -> "ナチュラル"
-    PhotoLookPreset.FILM_35MM -> "35mmフィルム"
-    PhotoLookPreset.CCD_Y2K -> "CCD Y2K"
+    PhotoLookPreset.FILM_35MM -> "写ルンです風"
+    PhotoLookPreset.CCD_Y2K -> "平成CCD"
+    PhotoLookPreset.SOFT_KOREAN -> "淡色カフェ"
+    PhotoLookPreset.CINEMATIC -> "シネマ"
+    PhotoLookPreset.DREAMY -> "夢かわ"
+    PhotoLookPreset.VHS -> "VHS"
     PhotoLookPreset.RANGEFINDER -> "レンジファインダー"
 }

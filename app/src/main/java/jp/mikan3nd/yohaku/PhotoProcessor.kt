@@ -52,6 +52,12 @@ object PhotoProcessor {
         }
 
         applyTone(output, recipe.exposureStops, recipe.grainAmount, recipe.vignetteAmount, recipe.lookPreset)
+        when (recipe.lookPreset) {
+            PhotoLookPreset.CCD_Y2K -> reduceDetailForRetroLook(output)
+            PhotoLookPreset.DREAMY -> applyDreamySoftFocus(output)
+            PhotoLookPreset.VHS -> applyVhsTreatment(output)
+            else -> Unit
+        }
         if (recipe.halationAmount.isFinite() && recipe.halationAmount > 0f) {
             applyHighlightGlow(output, recipe.halationAmount.coerceIn(0f, 1f))
         }
@@ -99,9 +105,26 @@ object PhotoProcessor {
                 val nx = (x - cx) * invX
                 val radial = max(0.0, nx * nx + ny * ny - 0.12)
                 val shade = (1.0 - vignette * 0.46 * radial).coerceIn(0.12, 1.0)
-                val red = gradeChannel(((color ushr 16) and 0xff) * exposure * shade + noise, 0, lookPreset)
-                val green = gradeChannel(((color ushr 8) and 0xff) * exposure * shade + noise, 1, lookPreset)
-                val blue = gradeChannel((color and 0xff) * exposure * shade + noise, 2, lookPreset)
+                var red = gradeChannel(((color ushr 16) and 0xff) * exposure * shade + noise, 0, lookPreset)
+                var green = gradeChannel(((color ushr 8) and 0xff) * exposure * shade + noise, 1, lookPreset)
+                var blue = gradeChannel((color and 0xff) * exposure * shade + noise, 2, lookPreset)
+                val luminance = (red * 0.2126 + green * 0.7152 + blue * 0.0722) / 255.0
+                when (lookPreset) {
+                    PhotoLookPreset.SOFT_KOREAN -> {
+                        val gray = red * 0.2126 + green * 0.7152 + blue * 0.0722
+                        red = (gray + (red - gray) * 0.62 + 10.0).toInt().coerceIn(0, 255)
+                        green = (gray + (green - gray) * 0.62 + 8.0).toInt().coerceIn(0, 255)
+                        blue = (gray + (blue - gray) * 0.62 + 3.0).toInt().coerceIn(0, 255)
+                    }
+                    PhotoLookPreset.CINEMATIC -> {
+                        val shadows = ((1.0 - luminance) * (1.0 - luminance)).coerceIn(0.0, 1.0)
+                        val highlights = (luminance * luminance).coerceIn(0.0, 1.0)
+                        red = (red + highlights * 18.0 - shadows * 4.0).toInt().coerceIn(0, 255)
+                        green = (green + highlights * 5.0 + shadows * 5.0).toInt().coerceIn(0, 255)
+                        blue = (blue - highlights * 5.0 + shadows * 17.0).toInt().coerceIn(0, 255)
+                    }
+                    else -> Unit
+                }
                 pixels[index] = (color and -0x1000000) or (red shl 16) or (green shl 8) or blue
             }
         }
@@ -133,8 +156,65 @@ object PhotoProcessor {
                 val toe = if (input < 0.24) 0.028 * (1.0 - input / 0.24) else 0.0
                 rolled + toe + when (channel) { 0 -> 0.028; 2 -> -0.026; else -> 0.0 }
             }
+            PhotoLookPreset.SOFT_KOREAN -> 0.52 + (input - 0.5) * 0.72 + when (channel) {
+                0 -> 0.018
+                2 -> -0.012
+                else -> 0.006
+            }
+            PhotoLookPreset.CINEMATIC -> input
+            PhotoLookPreset.DREAMY -> 0.5 + (input - 0.5) * 0.86 + when (channel) {
+                0 -> 0.018
+                2 -> 0.024
+                else -> 0.004
+            }
+            PhotoLookPreset.VHS -> (input - 0.46) * 1.12 + 0.46
         }
         return (value * 255.0).toInt().coerceIn(0, 255)
+    }
+
+    private fun reduceDetailForRetroLook(bitmap: Bitmap) {
+        val width = max(1, (bitmap.width * 0.74f).toInt())
+        val height = max(1, (bitmap.height * 0.74f).toInt())
+        val reduced = Bitmap.createScaledBitmap(bitmap, width, height, true)
+        Canvas(bitmap).drawBitmap(reduced, null, Rect(0, 0, bitmap.width, bitmap.height), Paint(Paint.FILTER_BITMAP_FLAG))
+        if (reduced !== bitmap && !reduced.isRecycled) reduced.recycle()
+    }
+
+    private fun applyDreamySoftFocus(bitmap: Bitmap) {
+        val width = max(1, bitmap.width / 16)
+        val height = max(1, bitmap.height / 16)
+        val softLayer = Bitmap.createScaledBitmap(bitmap, width, height, true)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = 102
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+        Canvas(bitmap).drawBitmap(softLayer, null, Rect(0, 0, bitmap.width, bitmap.height), paint)
+        paint.xfermode = null
+        if (softLayer !== bitmap && !softLayer.isRecycled) softLayer.recycle()
+        Canvas(bitmap).drawColor(Color.argb(12, 255, 178, 214), PorterDuff.Mode.SRC_OVER)
+    }
+
+    private fun applyVhsTreatment(bitmap: Bitmap) {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 1 || height <= 0) return
+        val shift = (width / 720).coerceIn(1, 4)
+        val source = IntArray(width)
+        val output = IntArray(width)
+        for (y in 0 until height) {
+            bitmap.getPixels(source, 0, width, 0, y, width, 1)
+            val scanline = if (y % 3 == 1) 0.84 else 1.0
+            for (x in 0 until width) {
+                val base = source[x]
+                val redSource = source[(x - shift).coerceAtLeast(0)]
+                val blueSource = source[(x + shift).coerceAtMost(width - 1)]
+                val red = (((redSource ushr 16) and 0xff) * scanline).toInt().coerceIn(0, 255)
+                val green = (((base ushr 8) and 0xff) * scanline).toInt().coerceIn(0, 255)
+                val blue = ((blueSource and 0xff) * scanline).toInt().coerceIn(0, 255)
+                output[x] = (base and -0x1000000) or (red shl 16) or (green shl 8) or blue
+            }
+            bitmap.setPixels(output, 0, width, 0, y, width, 1)
+        }
     }
 
     private fun drawDateStamp(bitmap: Bitmap, capturedAt: String?) {

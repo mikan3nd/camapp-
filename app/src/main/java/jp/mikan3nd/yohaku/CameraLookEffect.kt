@@ -72,6 +72,10 @@ internal fun createCameraLookEffect(
             PhotoLookPreset.NATURAL -> null
             PhotoLookPreset.FILM_35MM -> Color.argb(34, 255, 220, 183)
             PhotoLookPreset.CCD_Y2K -> Color.argb(38, 166, 207, 255)
+            PhotoLookPreset.SOFT_KOREAN -> Color.argb(28, 255, 226, 202)
+            PhotoLookPreset.CINEMATIC -> Color.argb(24, 25, 104, 131)
+            PhotoLookPreset.DREAMY -> Color.argb(34, 255, 192, 219)
+            PhotoLookPreset.VHS -> Color.argb(24, 80, 55, 145)
             PhotoLookPreset.RANGEFINDER -> Color.argb(27, 255, 226, 184)
         }
         if (tint != null) canvas.drawColor(tint, PorterDuff.Mode.SRC_OVER)
@@ -80,6 +84,10 @@ internal fun createCameraLookEffect(
             PhotoLookPreset.NATURAL -> 0
             PhotoLookPreset.FILM_35MM -> 760
             PhotoLookPreset.CCD_Y2K -> 440
+            PhotoLookPreset.SOFT_KOREAN -> 60
+            PhotoLookPreset.CINEMATIC -> 160
+            PhotoLookPreset.DREAMY -> 40
+            PhotoLookPreset.VHS -> 680
             PhotoLookPreset.RANGEFINDER -> 300
         }
         drawGrain(canvas, grainPaint, dotCount, System.nanoTime() / 33_000_000L)
@@ -88,6 +96,10 @@ internal fun createCameraLookEffect(
             PhotoLookPreset.NATURAL -> 0
             PhotoLookPreset.FILM_35MM -> 90
             PhotoLookPreset.CCD_Y2K -> 48
+            PhotoLookPreset.SOFT_KOREAN -> 8
+            PhotoLookPreset.CINEMATIC -> 56
+            PhotoLookPreset.DREAMY -> 0
+            PhotoLookPreset.VHS -> 14
             PhotoLookPreset.RANGEFINDER -> 66
         }
         if (edgeShade > 0 && canvas.width > 0 && canvas.height > 0) {
@@ -105,7 +117,7 @@ internal fun createCameraLookEffect(
             canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), vignettePaint)
         }
 
-        if (look == PhotoLookPreset.CCD_Y2K) {
+        if (look == PhotoLookPreset.CCD_Y2K || look == PhotoLookPreset.VHS) {
             datePaint.textSize = (minOf(canvas.width, canvas.height) * 0.042f).coerceIn(16f, 42f)
             val margin = datePaint.textSize * 0.72f
             canvas.drawText(dateText, canvas.width - margin - datePaint.measureText(dateText), canvas.height - margin, datePaint)
