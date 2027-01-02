@@ -170,7 +170,11 @@ internal fun CameraModeSelector(
 ) {
     val modes = listOf(CameraCaptureMode.VIDEO to "ビデオ", CameraCaptureMode.PHOTO to "写真", CameraCaptureMode.LOG to "2秒VLOG")
     if (landscape) {
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             modes.forEach { (mode, label) -> ModePill(label, selected == mode, enabled, vertical = true) { onSelect(mode) } }
         }
     } else {
@@ -186,10 +190,10 @@ internal fun CameraModeSelector(
 
 @Composable
 private fun ModePill(label: String, selected: Boolean, enabled: Boolean, vertical: Boolean = false, onClick: () -> Unit) {
-    val displayedLabel = if (vertical) label.map(Char::toString).joinToString("\n") else label
-    val pillShape = if (vertical) CircleShape else RoundedCornerShape(18.dp)
+    val displayedLabel = label
+    val pillShape = if (vertical) RoundedCornerShape(14.dp) else RoundedCornerShape(18.dp)
     Surface(
-        Modifier.then(if (vertical) Modifier.size(44.dp) else Modifier.padding(horizontal = 3.dp))
+        Modifier.then(if (vertical) Modifier.fillMaxWidth().height(30.dp) else Modifier.padding(horizontal = 3.dp))
             .clip(pillShape)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -202,13 +206,13 @@ private fun ModePill(label: String, selected: Boolean, enabled: Boolean, vertica
     ) {
         Text(
             displayedLabel,
-            Modifier.padding(horizontal = if (vertical) 0.dp else 12.dp, vertical = if (vertical) 0.dp else 8.dp),
+            Modifier.padding(horizontal = if (vertical) 5.dp else 12.dp, vertical = if (vertical) 0.dp else 8.dp),
             color = if (!enabled) Color.White.copy(alpha = 0.4f) else Color.White,
             fontSize = if (vertical) 9.sp else 11.sp,
-            lineHeight = if (vertical) 10.sp else 14.sp,
+            lineHeight = if (vertical) 12.sp else 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.Center,
-            maxLines = if (vertical) 4 else 1,
+            maxLines = 1,
         )
     }
 }

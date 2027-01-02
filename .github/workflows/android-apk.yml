@@ -113,6 +113,7 @@ jobs:
             このリリースには独自Keystoreで署名したAPKを収録しています。署名は対応するGitHub Actions実行内で検証済みです。
             ${{ contains(github.ref_name, '-') && 'プレビュー版：開発計画書Phase 1〜3の要件はすべて完成しておらず、未実装・端末依存・未検証の項目が残っています。実機検証も完了していません。' || '安定版。' }}
             ${{ github.ref_name == 'v1.2.1-preview.5' && '本プレビューでは6種類の写真ルックに加え、通常撮影のCameraX経路を保ったままCamera2＋MediaRecorderを試す8K動画βを実験機能として追加しました。8K録画は実機検証未完了で、対応可否や品質・安定性は端末依存です。過熱警告と安全停止を実装しています。' || '' }}
+            ${{ github.ref_name == 'v1.2.1-preview.6' && '本プレビューでは横向き撮影時の操作UIを見直し、カメラ切替・撮影モード・シャッター・最新画像を右側にまとめました。モード名は横書きで表示します。8K動画βを含み、実機録画は未検証です。' || '' }}
           files: release-assets/*
 
       - name: Remove temporary release keystore

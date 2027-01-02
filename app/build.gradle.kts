@@ -12,8 +12,8 @@ android {
         applicationId = "jp.mikan3nd.yohaku"
         minSdk = 23
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.2.1-preview.5"
+        versionCode = 10
+        versionName = "1.2.1-preview.6"
     }
 
     buildFeatures {

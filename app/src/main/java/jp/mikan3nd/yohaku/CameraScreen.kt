@@ -1061,29 +1061,25 @@ private fun CameraHome(
         }
 
         if (landscape) {
-            Box(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
-                CameraThumbnail(
-                    context, latestPhoto, latestVideo,
-                    onClick = { if (logMode) onOpenVlog() else if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
-                    placeholderLabel = if (logMode) "2秒\n$setlogClipCount" else null,
-                )
-            }
             Column(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(112.dp).padding(8.dp)
-                    .clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.48f)).padding(vertical = 10.dp, horizontal = 6.dp),
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(94.dp).padding(horizontal = 5.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.52f)).padding(vertical = 7.dp, horizontal = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             ) {
-                CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive && !eightKModeActive && !eightKTransitioning, onSelect = onSelectCaptureMode)
-                Spacer(Modifier.height(10.dp))
-                CameraShutterButton(videoMode, recordingActive, shutterEnabled, onShutter)
-                Spacer(Modifier.height(10.dp))
                 CameraFlipButton(!recordingActive && !eightKModeActive && !eightKTransitioning, onClick = {
                     facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                     selectedPhysicalLensId = null
                     manualMode = false
                     manualFocusEnabled = false
-                })
+                }, size = 40.dp)
+                CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive && !eightKModeActive && !eightKTransitioning, onSelect = onSelectCaptureMode)
+                CameraShutterButton(videoMode, recordingActive, shutterEnabled, onShutter)
+                CameraThumbnail(
+                    context, latestPhoto, latestVideo,
+                    onClick = { if (logMode) onOpenVlog() else if (latestPhoto != null) openPhoto(context, latestPhoto) else if (latestVideo != null) openVideo(context, latestVideo) else openGallery(context) },
+                    placeholderLabel = if (logMode) "2秒\n$setlogClipCount" else null,
+                )
             }
         } else {
             Column(
