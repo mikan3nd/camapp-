@@ -26,13 +26,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +84,11 @@ internal data class CameraToolsState(
     val selectedLook: PhotoLookPreset,
     val recordingActive: Boolean,
     val latestPhoto: Uri?,
+    val eightKTrialAvailable: Boolean,
+    val eightKModeEnabled: Boolean,
+    val forceEightKTrial: Boolean,
+    val ignoreHighTemperatureAutoStop: Boolean,
+    val eightKCandidateLabel: String?,
 )
 
 internal data class CameraToolsActions(
@@ -102,6 +112,9 @@ internal data class CameraToolsActions(
     val onOpenVlog: () -> Unit,
     val onOpenEditor: () -> Unit,
     val onOpenSettings: () -> Unit,
+    val onEightKToggle: () -> Unit,
+    val onForceEightKTrialChange: (Boolean) -> Unit,
+    val onIgnoreHighTemperatureAutoStopChange: (Boolean) -> Unit,
 )
 
 @Composable
@@ -275,6 +288,7 @@ internal fun CameraFlipButton(enabled: Boolean, onClick: () -> Unit, size: andro
 @Composable
 internal fun CameraToolsSheet(state: CameraToolsState, actions: CameraToolsActions, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val showEightKWarning = remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -340,18 +354,58 @@ internal fun CameraToolsSheet(state: CameraToolsState, actions: CameraToolsActio
             }
 
             ToolSection("レンズ・動画") {
-                ToolChipRow("物理レンズ", listOf(null to "自動") + state.hardware.physicalLenses.map { it.id to it.label }, state.selectedPhysicalLensId, !state.recordingActive && !state.dualCameraMode, actions.onPhysicalLensChange)
+                ToolChipRow("物理レンズ", listOf(null to "自動") + state.hardware.physicalLenses.map { it.id to it.label }, state.selectedPhysicalLensId, !state.recordingActive && !state.dualCameraMode && !state.eightKModeEnabled, actions.onPhysicalLensChange)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ToolPill(if (state.rawJpegEnabled) "RAW + JPEG" else "JPEG", state.rawJpegEnabled, !state.recordingActive && !state.dualCameraMode && state.rawJpegSupported, actions.onRawToggle)
+                    ToolPill(if (state.rawJpegEnabled) "RAW + JPEG" else "JPEG", state.rawJpegEnabled, !state.recordingActive && !state.dualCameraMode && !state.eightKModeEnabled && state.rawJpegSupported, actions.onRawToggle)
                     Text(if (state.rawJpegSupported) "対応カメラのみ" else "RAW非対応", color = MutedText, fontSize = 9.sp)
                 }
-                ToolChipRow("fps目安", listOf(24, 30, 60).map { it to "$it" }, state.selectedFps, !state.recordingActive && !state.dualCameraMode && state.hardware.videoFps.isNotEmpty(), actions.onFpsChange, state.hardware.videoFps)
+                ToolChipRow("fps目安", listOf(24, 30, 60).map { it to "$it" }, state.selectedFps, !state.recordingActive && !state.dualCameraMode && !state.eightKModeEnabled && state.hardware.videoFps.isNotEmpty(), actions.onFpsChange, state.hardware.videoFps)
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    ToolPill(if (state.stabilizationEnabled) "手ブレ補正 ON" else "手ブレ補正 OFF", state.stabilizationEnabled, !state.recordingActive && !state.dualCameraMode && state.hardware.videoStabilization, actions.onStabilizationToggle)
-                    ToolPill(if (state.hardware.concurrentFrontBack) "前後Dual" else "Dual非対応", state.dualCameraMode, !state.recordingActive && state.hardware.concurrentFrontBack, actions.onDualToggle)
+                    ToolPill(if (state.stabilizationEnabled) "手ブレ補正 ON" else "手ブレ補正 OFF", state.stabilizationEnabled, !state.recordingActive && !state.dualCameraMode && !state.eightKModeEnabled && state.hardware.videoStabilization, actions.onStabilizationToggle)
+                    ToolPill(if (state.hardware.concurrentFrontBack) "前後Dual" else "Dual非対応", state.dualCameraMode, !state.recordingActive && !state.eightKModeEnabled && state.hardware.concurrentFrontBack, actions.onDualToggle)
                 }
                 if (state.dualCameraMode) Text("前後カメラを別々のMP4で保存します（合成はしません）。録画・fps・画質は端末依存です。", color = MutedText, fontSize = 9.sp)
                 Text("fps・Dual・RAWの利用可否は端末とレンズに依存します。", color = MutedText, fontSize = 9.sp)
+            }
+
+            ToolSection("8K動画β・実験的設定") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ToolPill(
+                        if (state.eightKModeEnabled) "8K β ON" else "8K βを試す",
+                        selected = state.eightKModeEnabled,
+                        enabled = !state.recordingActive && (state.eightKModeEnabled || state.eightKTrialAvailable),
+                    ) {
+                        if (state.eightKModeEnabled) actions.onEightKToggle() else showEightKWarning.value = true
+                    }
+                    Text(state.eightKCandidateLabel ?: "背面カメラ情報を取得できません", color = MutedText, fontSize = 9.sp)
+                }
+                Text(
+                    if (state.eightKTrialAvailable) "40MP級以上のセンサー／出力または強制表示により試行できます。8K録画を保証する判定ではありません。"
+                    else "8Kボタンは約40MP以上を検出するか、下の強制表示をONにすると試行可能になります。",
+                    color = MutedText, fontSize = 9.sp,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("40MP判定を無視して8K試行を表示", color = Color.White, fontSize = 10.sp)
+                        Text("実験的オプション。開始時に実カメラ出力を試します。", color = MutedText, fontSize = 9.sp)
+                    }
+                    Switch(
+                        checked = state.forceEightKTrial,
+                        onCheckedChange = actions.onForceEightKTrialChange,
+                        enabled = !state.recordingActive && !state.eightKModeEnabled,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("高温時の警告・自動停止を無視する（自己責任）", color = Color.White, fontSize = 10.sp)
+                        Text("ONでも危険温度の警告は表示します。Androidの熱制御は無効化しません。", color = MutedText, fontSize = 9.sp)
+                    }
+                    Switch(
+                        checked = state.ignoreHighTemperatureAutoStop,
+                        onCheckedChange = actions.onIgnoreHighTemperatureAutoStopChange,
+                        enabled = !state.recordingActive,
+                    )
+                }
             }
 
             ToolSection("ルック") {
@@ -364,12 +418,30 @@ internal fun CameraToolsSheet(state: CameraToolsState, actions: CameraToolsActio
 
             ToolSection("その他") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToolPill("VLOG編集", enabled = !state.recordingActive, onClick = actions.onOpenVlog)
-                    ToolPill("写真を現像", enabled = !state.recordingActive, onClick = actions.onOpenEditor)
-                    ToolPill("詳細設定", enabled = !state.recordingActive, onClick = actions.onOpenSettings)
+                    ToolPill("VLOG編集", enabled = !state.recordingActive && !state.eightKModeEnabled, onClick = actions.onOpenVlog)
+                    ToolPill("写真を現像", enabled = !state.recordingActive && !state.eightKModeEnabled, onClick = actions.onOpenEditor)
+                    ToolPill("詳細設定", enabled = !state.recordingActive && !state.eightKModeEnabled, onClick = actions.onOpenSettings)
                 }
             }
         }
+    }
+    if (showEightKWarning.value) {
+        AlertDialog(
+            onDismissRequest = { showEightKWarning.value = false },
+            title = { Text("8K動画βを試しますか？") },
+            text = {
+                Text(
+                    "8Kの録画可否は端末・カメラ出力・エンコーダーに依存し、48MP級センサーでも開始失敗や録画中断、アプリ停止、端末の発熱・負荷増大が起こり得ます。\n\n" +
+                        "電池温度42.0℃以上またはTHERMAL_STATUS_SEVEREで警告し、46.0℃以上またはTHERMAL_STATUS_CRITICAL以上では通常、ファイルを保存して自動停止します。実機で状態を確認し、異常な発熱時は使用を中止してください。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showEightKWarning.value = false; actions.onEightKToggle() }) { Text("理解して試す") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEightKWarning.value = false }) { Text("キャンセル") }
+            },
+        )
     }
 }
 

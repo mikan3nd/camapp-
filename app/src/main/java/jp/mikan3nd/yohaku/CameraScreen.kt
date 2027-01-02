@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -126,6 +127,9 @@ private val ScreenPaper = Color(0xFFF3F0E8)
 private val ScreenMuted = Color(0xFFAAA69D)
 private val ScreenBrass = Color(0xFFDDBB80)
 private const val FLASH_MODE_TORCH = 3
+private const val EXPERIMENTAL_PREFS_NAME = "yohaku_experimental_camera"
+private const val PREF_FORCE_8K_TRIAL = "force_8k_trial"
+private const val PREF_IGNORE_THERMAL_AUTO_STOP = "ignore_thermal_auto_stop"
 
 private enum class CameraPage { CAMERA, SETTINGS, INFO, LICENSES, EDITOR, VLOG }
 
@@ -201,6 +205,7 @@ private fun CameraHome(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val liveLookReference = remember { AtomicReference(selectedLook) }
+    val experimentalPreferences = remember(context) { context.getSharedPreferences(EXPERIMENTAL_PREFS_NAME, Context.MODE_PRIVATE) }
     SideEffect { liveLookReference.set(selectedLook) }
     var hasCameraPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -248,6 +253,14 @@ private fun CameraHome(
     var countdown by remember { mutableIntStateOf(0) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var toolsOpen by remember { mutableStateOf(false) }
+    var eightKCandidate by remember { mutableStateOf<Camera2EightKCandidate?>(null) }
+    var forceEightKTrial by remember(experimentalPreferences) { mutableStateOf(experimentalPreferences.getBoolean(PREF_FORCE_8K_TRIAL, false)) }
+    var ignoreThermalAutoStop by remember(experimentalPreferences) { mutableStateOf(experimentalPreferences.getBoolean(PREF_IGNORE_THERMAL_AUTO_STOP, false)) }
+    var eightKBetaEnabled by remember { mutableStateOf(false) }
+    var eightKTransitioning by remember { mutableStateOf(false) }
+    var eightKPreviewReady by remember { mutableStateOf(false) }
+    var eightKStatusWarning by remember { mutableStateOf<String?>(null) }
+    var eightKController by remember { mutableStateOf<Camera2EightKRecorder?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPermission = granted
@@ -265,6 +278,62 @@ private fun CameraHome(
         if (!granted) Toast.makeText(context, "マイク権限がないため音声なしで録画します", Toast.LENGTH_LONG).show()
         startRecordingRequested = true
     }
+    val legacyVideoStoragePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                audioGrantedForRecording = true
+                startRecordingRequested = true
+            } else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else Toast.makeText(context, "8K動画を保存するにはストレージ権限が必要です", Toast.LENGTH_LONG).show()
+    }
+    val eightKModeActive = eightKBetaEnabled && videoMode && !logMode && !dualCameraMode && facing == CameraSelector.LENS_FACING_BACK
+    val eightKTrialAvailable = (eightKCandidate?.qualifiesForTrial == true) || forceEightKTrial
+    val disableEightKMode: () -> Unit = {
+        if (!eightKBetaEnabled) Unit else {
+            eightKTransitioning = true
+            val activeController = eightKController
+            if (activeController == null) {
+                eightKPreviewReady = false
+                eightKBetaEnabled = false
+                eightKTransitioning = false
+            } else {
+                activeController.close {
+                    if (eightKController === activeController) eightKController = null
+                    eightKPreviewReady = false
+                    eightKStatusWarning = null
+                    eightKBetaEnabled = false
+                    eightKTransitioning = false
+                }
+            }
+        }
+    }
+    val enableEightKMode: () -> Unit = {
+        val candidate = eightKCandidate
+        if (candidate == null || !eightKTrialAvailable) {
+            Toast.makeText(context, "約40MP級以上の背面カメラが見つかりません。強制表示を有効にして再試行してください。", Toast.LENGTH_LONG).show()
+        } else if (provider == null || !hasCameraPermission) {
+            Toast.makeText(context, "カメラを準備できません", Toast.LENGTH_LONG).show()
+        } else {
+            eightKTransitioning = true
+            runCatching { provider.unbindAll() }
+            scope.launch {
+                delay(350)
+                facing = CameraSelector.LENS_FACING_BACK
+                selectedPhysicalLensId = null
+                manualMode = false
+                manualFocusEnabled = false
+                rawJpegEnabled = false
+                dualCameraMode = false
+                logMode = false
+                videoMode = true
+                eightKStatusWarning = null
+                cameraError = null
+                eightKBetaEnabled = true
+                eightKTransitioning = false
+            }
+        }
+    }
+    val toggleEightKMode: () -> Unit = { if (eightKBetaEnabled) disableEightKMode() else enableEightKMode() }
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -272,6 +341,7 @@ private fun CameraHome(
 
     LaunchedEffect(context) {
         setlogClipCount = withContext(Dispatchers.IO) { SetlogClipRepository.list(context).size }
+        eightKCandidate = withContext(Dispatchers.IO) { findCamera2EightKCandidate(context) }
     }
 
     val secondaryPreviewView = remember(context) {
@@ -283,6 +353,7 @@ private fun CameraHome(
             implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         }
     }
+    val eightKTextureView = remember(context) { TextureView(context) }
     var displayRotation by remember(previewView) { mutableIntStateOf(previewView.display?.rotation ?: Surface.ROTATION_0) }
     DisposableEffect(context, previewView) {
         val displays = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -306,9 +377,19 @@ private fun CameraHome(
 
     DisposableEffect(
         provider, previewView, secondaryPreviewView, lifecycleOwner, facing, hasCameraPermission,
-        videoMode, dualCameraMode, selectedPhysicalLensId, rawJpegEnabled, selectedFps, stabilizationEnabled,
+        videoMode, dualCameraMode, selectedPhysicalLensId, rawJpegEnabled, selectedFps, stabilizationEnabled, eightKModeActive,
     ) {
-        if (provider == null || !hasCameraPermission) {
+        if (eightKModeActive) {
+            runCatching { provider?.unbindAll() }
+            camera = null
+            secondaryCamera = null
+            imageCapture = null
+            videoCapture = null
+            secondaryVideoCapture = null
+            hardwareCapabilities = CameraHardwareCapabilities()
+            rawJpegSupported = false
+            onDispose { runCatching { provider?.unbindAll() } }
+        } else if (provider == null || !hasCameraPermission) {
             camera = null
             secondaryCamera = null
             imageCapture = null
@@ -435,6 +516,51 @@ private fun CameraHome(
                 videoCapture = null
                 secondaryVideoCapture = null
             }
+        }
+    }
+
+    DisposableEffect(eightKModeActive, eightKCandidate, eightKTextureView) {
+        if (!eightKModeActive || eightKCandidate == null) {
+            onDispose { }
+        } else {
+            val controller = Camera2EightKRecorder(
+                context = context,
+                candidate = eightKCandidate!!,
+                onPreviewReady = { eightKPreviewReady = it },
+                onRecordingChanged = { recordingActive = it },
+                onRiskWarning = { eightKStatusWarning = it },
+                onVideoSaved = { uri ->
+                    latestVideo = uri
+                    latestPhoto = null
+                    Toast.makeText(context, "8K動画をMovies/YohakuCameraに保存しました", Toast.LENGTH_LONG).show()
+                },
+                onError = { message ->
+                    cameraError = message
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                },
+                onAutomaticStop = { message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() },
+            )
+            eightKController = controller
+            controller.attach(eightKTextureView)
+            onDispose {
+                if (eightKController === controller) eightKController = null
+                controller.close()
+                eightKPreviewReady = false
+                recordingActive = false
+                eightKStatusWarning = null
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, eightKModeActive, eightKController) {
+        if (!eightKModeActive) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) disableEightKMode()
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
     }
 
@@ -613,6 +739,13 @@ private fun CameraHome(
     LaunchedEffect(startRecordingRequested, videoCapture, audioGrantedForRecording) {
         if (!startRecordingRequested) return@LaunchedEffect
         startRecordingRequested = false
+        if (eightKModeActive) {
+            val controller = eightKController
+            if (controller == null || !eightKPreviewReady) {
+                Toast.makeText(context, "8K用Camera2プレビューを準備できません", Toast.LENGTH_LONG).show()
+            } else controller.startRecording(audioGrantedForRecording, ignoreThermalAutoStop)
+            return@LaunchedEffect
+        }
         val capture = videoCapture
         if (dualCameraMode) {
             val secondCapture = secondaryVideoCapture
@@ -770,7 +903,7 @@ private fun CameraHome(
             else -> CameraCaptureMode.PHOTO
         }
         val onSelectCaptureMode: (CameraCaptureMode) -> Unit = { mode ->
-            if (!recordingActive) {
+            if (!recordingActive && !eightKModeActive && !eightKTransitioning) {
                 if (mode == CameraCaptureMode.PHOTO && dualCameraMode) dualCameraMode = false
                 when (mode) {
                     CameraCaptureMode.PHOTO -> { videoMode = false; logMode = false }
@@ -779,11 +912,30 @@ private fun CameraHome(
                 }
             }
         }
+        val shutterEnabled = when {
+            recordingActive -> true
+            eightKTransitioning -> false
+            eightKModeActive -> eightKPreviewReady && !eightKTransitioning
+            else -> camera != null && (videoMode || !captureBusy)
+        }
         val onShutter: () -> Unit = {
-            if (camera != null && videoMode) {
+            if (videoMode) {
                 if (recordingActive) {
-                    videoRecording?.stop()
-                    secondaryVideoRecording?.stop()
+                    if (eightKModeActive) eightKController?.stopRecording()
+                    else {
+                        videoRecording?.stop()
+                        secondaryVideoRecording?.stop()
+                    }
+                } else if (eightKModeActive) {
+                    if (!eightKPreviewReady) Toast.makeText(context, "8K用Camera2プレビューを準備しています", Toast.LENGTH_SHORT).show()
+                    else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                        legacyVideoStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        audioGrantedForRecording = true
+                        startRecordingRequested = true
+                    } else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else if (camera == null) {
+                    Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
                 } else if (videoCapture == null) {
                     Toast.makeText(context, "動画カメラを準備できませんでした", Toast.LENGTH_SHORT).show()
                 } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -801,8 +953,9 @@ private fun CameraHome(
         }
 
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (hasCameraPermission && provider != null && camera != null) {
-                AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            if (hasCameraPermission && provider != null && (camera != null || eightKModeActive)) {
+                if (eightKModeActive) AndroidView(factory = { eightKTextureView }, modifier = Modifier.fillMaxSize())
+                else AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
                 if (dualCameraMode && secondaryCamera != null) {
                     AndroidView(
                         factory = { secondaryPreviewView },
@@ -857,12 +1010,26 @@ private fun CameraHome(
                     }
                 }
                 Text(
-                    "LIVE · ${selectedLook.label()}",
+                    if (eightKModeActive) "8K β · Camera2 · HEVC 24fps" else "LIVE · ${selectedLook.label()}",
                     Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 68.dp)
                         .clip(CircleShape).background(Color.Black.copy(alpha = 0.42f)).padding(horizontal = 10.dp, vertical = 6.dp),
                     color = Color.White, fontSize = 10.sp
                 )
                 if (countdown > 0) Text("$countdown", color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Light)
+                if (eightKModeActive && !eightKPreviewReady && cameraError == null) {
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(color = ScreenBrass)
+                        Text("8K用Camera2を準備しています", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+                eightKStatusWarning?.let { warning ->
+                    Text(
+                        warning,
+                        Modifier.align(Alignment.TopCenter).padding(top = 45.dp, start = 12.dp, end = 12.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(Color(0xEAC03B32)).padding(horizontal = 12.dp, vertical = 9.dp),
+                        color = Color.White, fontSize = 11.sp, lineHeight = 15.sp, textAlign = TextAlign.Center,
+                    )
+                }
                 cameraError?.let {
                     Text(it, Modifier.align(Alignment.TopCenter).padding(top = 112.dp, start = 16.dp, end = 16.dp)
                         .clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.52f)).padding(horizontal = 10.dp, vertical = 7.dp),
@@ -907,11 +1074,11 @@ private fun CameraHome(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive, onSelect = onSelectCaptureMode)
+                CameraModeSelector(selectedCaptureMode, landscape = true, enabled = !recordingActive && !eightKModeActive && !eightKTransitioning, onSelect = onSelectCaptureMode)
                 Spacer(Modifier.height(10.dp))
-                CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)
+                CameraShutterButton(videoMode, recordingActive, shutterEnabled, onShutter)
                 Spacer(Modifier.height(10.dp))
-                CameraFlipButton(!recordingActive, onClick = {
+                CameraFlipButton(!recordingActive && !eightKModeActive && !eightKTransitioning, onClick = {
                     facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                     selectedPhysicalLensId = null
                     manualMode = false
@@ -924,7 +1091,7 @@ private fun CameraHome(
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(Color.Black.copy(alpha = 0.46f)).padding(top = 6.dp, bottom = 6.dp)
             ) {
-                CameraModeSelector(selectedCaptureMode, landscape = false, enabled = !recordingActive, onSelect = onSelectCaptureMode)
+                CameraModeSelector(selectedCaptureMode, landscape = false, enabled = !recordingActive && !eightKModeActive && !eightKTransitioning, onSelect = onSelectCaptureMode)
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp).height(82.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -935,9 +1102,9 @@ private fun CameraHome(
                         placeholderLabel = if (logMode) "2秒\n$setlogClipCount" else null,
                     )
                     Spacer(Modifier.weight(1f))
-                    CameraShutterButton(videoMode, recordingActive, camera != null && (videoMode || !captureBusy), onShutter)
+                    CameraShutterButton(videoMode, recordingActive, shutterEnabled, onShutter)
                     Spacer(Modifier.weight(1f))
-                    CameraFlipButton(!recordingActive, onClick = {
+                    CameraFlipButton(!recordingActive && !eightKModeActive && !eightKTransitioning, onClick = {
                         facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                         selectedPhysicalLensId = null
                         manualMode = false
@@ -955,8 +1122,13 @@ private fun CameraHome(
                 zoomValue = zoomValue, flashMode = flashMode, timerSeconds = timerSeconds, gridVisible = gridVisible,
                 levelVisible = levelVisible, rawJpegEnabled = rawJpegEnabled, rawJpegSupported = rawJpegSupported,
                 selectedFps = selectedFps, stabilizationEnabled = stabilizationEnabled, dualCameraMode = dualCameraMode,
-                selectedPhysicalLensId = selectedPhysicalLensId, selectedLook = selectedLook, recordingActive = recordingActive,
+                selectedPhysicalLensId = selectedPhysicalLensId, selectedLook = selectedLook, recordingActive = recordingActive || eightKTransitioning,
                 latestPhoto = latestPhoto,
+                eightKTrialAvailable = eightKTrialAvailable,
+                eightKModeEnabled = eightKBetaEnabled,
+                forceEightKTrial = forceEightKTrial,
+                ignoreHighTemperatureAutoStop = ignoreThermalAutoStop,
+                eightKCandidateLabel = eightKCandidate?.label,
             )
             val toolsActions = CameraToolsActions(
                 onManualModeChange = { manualMode = it }, onIsoChange = { isoValue = it },
@@ -976,6 +1148,15 @@ private fun CameraHome(
                 onOpenVlog = { toolsOpen = false; onOpenVlog() },
                 onOpenEditor = { toolsOpen = false; onOpenEditor(latestPhoto, selectedLook) },
                 onOpenSettings = { toolsOpen = false; onOpenSettings() },
+                onEightKToggle = toggleEightKMode,
+                onForceEightKTrialChange = {
+                    forceEightKTrial = it
+                    experimentalPreferences.edit().putBoolean(PREF_FORCE_8K_TRIAL, it).apply()
+                },
+                onIgnoreHighTemperatureAutoStopChange = {
+                    ignoreThermalAutoStop = it
+                    experimentalPreferences.edit().putBoolean(PREF_IGNORE_THERMAL_AUTO_STOP, it).apply()
+                },
             )
             CameraToolsSheet(toolsState, toolsActions) { toolsOpen = false }
         }
@@ -1021,7 +1202,9 @@ private fun beginVideoRecording(
     val options = MediaStoreOutputOptions.Builder(context.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
         .setContentValues(values).build()
     var pending = capture.output.prepareRecording(context, options)
-    if (enableAudio) pending = pending.withAudioEnabled()
+    if (enableAudio && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        pending = pending.withAudioEnabled()
+    }
     return pending.start(ContextCompat.getMainExecutor(context)) { event ->
         when (event) {
             is VideoRecordEvent.Start -> onStarted()
